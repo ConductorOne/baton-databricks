@@ -383,14 +383,16 @@ func TestCatalogListReadsEveryWorkspace(t *testing.T) {
 	}
 }
 
-// A catalog whose privilege list is partial fails the sync instead of being left
-// out. Leaving it out is not the quiet half: ConductorOne deletes every resource
-// a sync stops emitting, so the catalog, its grants and its whole subtree would
-// go, where failing keeps the state C1 already holds.
-func TestCatalogListFailsOnACatalogItCannotFullyRead(t *testing.T) {
+// A caller who does not own the metastore is refused before any catalog is
+// emitted. Workspace Admin does not change that. Emitting the catalogs that
+// caller can see would make ConductorOne delete the ones the page left out.
+func TestCatalogListRefusesACallerWhoDoesNotOwnTheMetastore(t *testing.T) {
 	f := &fakeCatalogAccount{
 		attached: []int{1},
-		listed:   map[string][]map[string]any{"wsa": {catalogEntry("main", "someone")}},
+		listed: map[string][]map[string]any{"wsa": {
+			catalogEntry("qa_visible", "app-9"),
+			catalogEntry("qa_hidden", "someone"),
+		}},
 		workspaceMembers: map[string]any{"1": []map[string]any{{
 			"principal":   map[string]any{"service_principal_name": "app-9"},
 			"permissions": []string{"ADMIN"},
@@ -402,27 +404,30 @@ func TestCatalogListFailsOnACatalogItCannotFullyRead(t *testing.T) {
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("List = %v, want PermissionDenied", err)
 	}
-	if !strings.Contains(err.Error(), "main") || !strings.Contains(err.Error(), catalogTrustRemedy) {
-		t.Errorf("error %q does not name the catalog and the remedy", err)
+	if !strings.Contains(err.Error(), "ms-1") || !strings.Contains(err.Error(), catalogListRemedy) {
+		t.Errorf("error %q does not name the metastore and the remedy", err)
 	}
 	if len(resources) != 0 {
 		t.Errorf("listed %d catalogs, want none", len(resources))
 	}
+	if f.catalogPages != 0 {
+		t.Errorf("catalog pages read = %d, want none", f.catalogPages)
+	}
+	if len(f.memberLists) != 0 {
+		t.Errorf("workspace admin checks = %d, want none", len(f.memberLists))
+	}
 }
 
-// Built-in catalogs stay excluded even when metastore ownership changes.
+// Built-in catalogs stay excluded when the caller owns the metastore.
 func TestCatalogListSkipsBuiltInCatalogs(t *testing.T) {
 	f := &fakeCatalogAccount{
-		attached: []int{1},
+		attached:       []int{1},
+		metastoreOwner: "app-9",
 		listed: map[string][]map[string]any{"wsa": {
 			catalogEntry(systemCatalog, "System user"),
 			{"name": "samples", "metastore_id": "ms-1", "owner": "System user", "catalog_type": "SYSTEM_CATALOG"},
 			catalogEntry("owned", "app-9"),
 		}},
-		workspaceMembers: map[string]any{"1": []map[string]any{{
-			"principal":   map[string]any{"service_principal_name": "app-9"},
-			"permissions": []string{"ADMIN"},
-		}}},
 	}
 	b := newTestCatalogBuilderAs(t, f, nil, syncPrincipals{}, "app-9")
 
@@ -431,12 +436,7 @@ func TestCatalogListSkipsBuiltInCatalogs(t *testing.T) {
 		t.Fatalf("List: %v", err)
 	}
 	if len(resources) != 1 || resources[0].GetDisplayName() != "owned" {
-		t.Fatalf("listed %d catalogs, want only the one it owns", len(resources))
-	}
-	f.metastoreOwner = "app-9"
-	resources, err = listAllCatalogs(t, b)
-	if err != nil || len(resources) != 1 || resources[0].GetDisplayName() != "owned" {
-		t.Fatalf("List with metastore ownership = %v, %v; want only owned", resources, err)
+		t.Fatalf("listed %d catalogs, want only owned", len(resources))
 	}
 }
 
@@ -656,42 +656,16 @@ func TestCatalogRevokeNeedsAnUnboundReadToProveDeletion(t *testing.T) {
 	}
 }
 
-func TestCatalogListAndGrantsHandleCatalogDeletion404(t *testing.T) {
-	t.Run("List skips only the deleted catalog", func(t *testing.T) {
-		f := catalogProvisioningAccount()
-		f.permStatus = http.StatusNotFound
-		f.permErrorCode = errorCodeCatalogGone
-		b := newTestCatalogBuilderAs(t, f, nil, syncPrincipals{}, "app-9")
+func TestCatalogGrantsIgnoreACatalogDeletedAfterList(t *testing.T) {
+	f := catalogProvisioningAccount()
+	f.permStatus = http.StatusNotFound
+	f.permErrorCode = errorCodeCatalogGone
+	b := newTestCatalogBuilder(t, f, nil, syncPrincipals{})
 
-		resources, _, err := b.List(context.Background(), testMetastoreResourceID, newTestSyncAttrs(t))
-		if err != nil || len(resources) != 0 {
-			t.Fatalf("List = %v, %v; want empty result and no error", resources, err)
-		}
-	})
-
-	t.Run("other permissions 404 fails closed", func(t *testing.T) {
-		f := catalogProvisioningAccount()
-		f.permStatus = http.StatusNotFound
-		f.permErrorCode = "RESOURCE_DOES_NOT_EXIST"
-		b := newTestCatalogBuilderAs(t, f, nil, syncPrincipals{}, "app-9")
-
-		_, _, err := b.List(context.Background(), testMetastoreResourceID, newTestSyncAttrs(t))
-		if status.Code(err) != codes.FailedPrecondition {
-			t.Fatalf("List error = %v, want FailedPrecondition", err)
-		}
-	})
-
-	t.Run("Grants ignores a catalog deleted after List", func(t *testing.T) {
-		f := catalogProvisioningAccount()
-		f.permStatus = http.StatusNotFound
-		f.permErrorCode = errorCodeCatalogGone
-		b := newTestCatalogBuilder(t, f, nil, syncPrincipals{})
-
-		grants, _, err := b.Grants(context.Background(), testCatalog(t, "main", "someone", "wsa"), newTestSyncAttrs(t))
-		if err != nil || len(grants) != 0 {
-			t.Fatalf("Grants = %v, %v; want empty result and no error", grants, err)
-		}
-	})
+	grants, _, err := b.Grants(context.Background(), testCatalog(t, "main", "someone", "wsa"), newTestSyncAttrs(t))
+	if err != nil || len(grants) != 0 {
+		t.Fatalf("Grants = %v, %v; want empty result and no error", grants, err)
+	}
 }
 
 // A metastore the account stopped listing is deleted in ConductorOne by the
