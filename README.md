@@ -414,20 +414,20 @@ the sync: listing catalogs already requires metastore ownership, and that owner
 can read every privilege on them. An incomplete privilege list fails the grant
 or revoke rather than writing from the rows the caller can see.
 
-Schemas sync only under a synced catalog and metastore, so every requirement
-above still applies to a schema sync: the metastore requirement first, then the
-catalog requirement. A service principal that holds `MANAGE` on a catalog but
-neither owns the metastore nor holds Admin directly on an attached workspace
-fails at the metastore, before any catalog or schema is read.
+Schemas sync only under a synced catalog and metastore, so the service
+principal itself must own the metastore, as described above. Admin assigned
+directly on a workspace, or `MANAGE` and `USE_CATALOG` on a catalog, does not
+replace that: the sync fails at catalog listing with `cannot list every catalog
+of metastore <id>`, before any schema is listed. The metastore owner lists every
+schema and reads every privilege on each one.
 
-On top of those, for a schema's full grants list, and to grant or revoke a
-schema privilege, the connector requires the service principal to own the
-metastore, the catalog or the schema, hold `MANAGE` on the schema or on the
-catalog above it, or have Admin assigned directly on the workspace whose admins
-group owns the catalog. `USE_SCHEMA` and `ALL_PRIVILEGES` on the catalog do not
-replace `MANAGE`: without `MANAGE` or ownership, the sync fails at the catalog
-with `cannot read every privilege on catalog <name> through workspace
-<workspace>` and lists no schemas.
+To grant or revoke a schema privilege, the connector requires the service
+principal to own the metastore, the catalog or the schema, hold `MANAGE` on the
+schema or on the catalog above it, or have Admin assigned directly on the
+workspace whose admins group owns the catalog. `USE_SCHEMA` and
+`ALL_PRIVILEGES` on the catalog do not replace `MANAGE`: without `MANAGE` or
+ownership, the grant or revoke fails with `cannot read every privilege on
+catalog <name> through workspace <workspace>`.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`

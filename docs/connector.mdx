@@ -239,14 +239,14 @@ If the service principal cannot list catalogs at all through one of those worksp
 
 ### Let the service principal list schemas and read their privileges
 
-Schemas sync under their catalog and metastore, so the two previous sections still apply in full. The service principal needs workspace **Admin** assigned directly or the **Metastore Admin** role, as described in [Grant the service principal the roles it needs](#grant-the-service-principal-the-roles-it-needs). **MANAGE** on a catalog does not replace that: a service principal with **MANAGE** and **USE CATALOG** but neither of those roles fails the sync at the metastore, before the connector reads any catalog or schema.
+Schemas sync under their catalog and metastore, so the service principal itself must own the metastore, as described in [Let the service principal read catalogs](#let-the-service-principal-read-catalogs). Workspace **Admin**, or **MANAGE** and **USE CATALOG** on a catalog, does not replace that: the sync fails at catalog listing before the connector reads any schema.
 
-Skip the rest of this section if you are not syncing schemas, or if the service principal is the **Metastore Admin**, owns the catalog, or is a direct **Admin** of the workspace whose admins group owns the catalog.
+Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema privileges from C1. The metastore owner already lists every schema and reads who holds what on each one.
 
-Otherwise, the connector requires the **MANAGE** on the catalog from the previous section to list the catalog's schemas and to read who holds what on each one. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the sync fails at the catalog and lists no schemas.
+To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes.
 
 <Warning>
-When the connector cannot read every privilege on a catalog, the sync fails with `cannot read every privilege on catalog <name> through workspace <workspace>`. A catalog whose schemas cannot all be listed fails it with `cannot list every schema in catalog <name>`, and a schema whose privileges cannot all be read fails it with `cannot read every privilege on schema <name> through workspace <workspace>`.
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. A catalog whose schemas cannot all be listed fails it with `cannot list every schema in catalog <name>`, and a schema whose privileges cannot all be read fails it with `cannot read every privilege on schema <name> through workspace <workspace>`. A grant or revoke whose caller cannot read the catalog's full privilege list fails with `cannot read every privilege on catalog <name> through workspace <workspace>`.
 </Warning>
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
