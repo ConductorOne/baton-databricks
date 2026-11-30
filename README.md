@@ -5,7 +5,8 @@
 `baton-databricks` is a connector for Databricks built using the
 [Baton SDK](https://github.com/conductorone/baton-sdk). It communicates with the
 Databricks API, to sync data about Databricks identities (users, groups and
-service principals), roles, workspaces and Unity Catalog metastores and catalogs.
+service principals), roles, workspaces and Unity Catalog metastores, catalogs
+and schemas.
 
 Check out [Baton](https://github.com/conductorone/baton) to learn more about the project in general.
 
@@ -85,21 +86,25 @@ baton resources
 - Roles
 - Metastores
 - Catalogs (under their metastore)
+- Schemas (under their catalog)
 
 The connector fetches all resources from the account and every workspace the
 service principal can access. To limit the scope, pass a comma-separated list of
 workspaces to the `--workspaces` flag. Each entry can be a workspace name,
 deployment name, or numeric workspace ID, matched case-insensitively.
 
-`--workspaces` also scopes which metastores and catalogs sync: only a metastore
-attached to a listed workspace is synced, so narrowing the list removes the
-other metastores and their grants from ConductorOne. Catalogs must also be
-visible through a listed workspace. A list that names no workspace on the
-account is rejected during credential validation, before any sync runs.
+`--workspaces` also scopes which metastores, catalogs and schemas sync: only a
+metastore attached to a listed workspace is synced, so narrowing the list
+removes the other metastores and their grants from ConductorOne. Catalogs must
+also be visible through a listed workspace, and schemas sync only under a synced
+catalog. A list that names no workspace on the account is rejected during
+credential validation, before any sync runs.
 
-Metastores and catalogs are opt-in: each resource type stays off until enabled
-for the connector in ConductorOne. Catalog sync uses the existing OAuth
-credentials and configuration fields.
+Metastores, catalogs and schemas are opt-in: each resource type stays off until
+enabled for the connector in ConductorOne. Catalogs sync under their metastore
+and schemas under their catalog, so a type syncs nothing unless every type above
+it is also enabled: schemas need both Catalogs and Metastores. All three use the
+existing OAuth credentials and configuration fields.
 
 ## Authentication
 
@@ -343,7 +348,21 @@ Catalog discovery visits every running workspace in scope attached to the
 metastore, so catalogs bound to only some workspaces are included. Each catalog
 appears once under its metastore. The built-in `system` catalog and all catalogs
 Databricks identifies as `SYSTEM_CATALOG` (including `samples` when it has that
-type) are excluded, regardless of ownership.
+type) are excluded, regardless of ownership. The read-only `information_schema`
+that Databricks creates in every catalog is skipped too, because its privileges
+cannot be granted.
+
+The connector reports the privileges assigned directly on each metastore,
+catalog and schema. Databricks passes privileges down the hierarchy, but a
+connector does not report a privilege on the level below the one it was
+assigned on: a user with `SELECT` on a catalog holds no `SELECT` grant on its
+schemas in ConductorOne.
+
+A catalog is keyed by its name and a schema by its full name
+(`<catalog>.<schema>`), because Databricks addresses both by name. Renaming a
+catalog or a schema in Databricks therefore appears in ConductorOne as the
+removal of the old resource and its grants and the creation of a new one; a
+catalog rename does the same to every schema in it.
 
 A workspace that refuses the catalog listing itself (401, 403, 404) leaves which
 catalogs exist unknown, so the sync fails with `FailedPrecondition` naming the
@@ -357,6 +376,12 @@ A metastore, catalog or schema privilege can be granted to and revoked from a
 user, group or service principal, except a metastore privilege held by the
 built-in workspace admins group, which is read-only. The `owner` entitlement is
 read-only too: granting or revoking it fails with an `InvalidArgument` error.
+
+Revoking `ALL_PRIVILEGES` removes every privilege the principal holds directly
+on that catalog or schema, not only `ALL_PRIVILEGES`: Databricks drops the
+principal's other direct privileges on the securable in the same change. The
+revoke reports success, and ConductorOne keeps showing those other grants until
+the next sync.
 
 If a catalog becomes unreachable, provisioning must distinguish deletion from
 a workspace binding or visibility change. Requests can fail with
@@ -380,14 +405,20 @@ cover other catalogs. A non-owner using `MANAGE` also needs `USE_CATALOG` for
 catalog discovery. An incomplete grants list fails the sync rather than
 removing grants the connector cannot see.
 
-For a schema's full grants list, and to grant or revoke a schema privilege, the
-service principal must own the metastore, the catalog or the schema, hold
-`MANAGE` on the schema or on the catalog above it, or have Admin assigned
-directly on the workspace whose admins group owns the catalog. Listing the
-schemas is a weaker requirement: `USE_SCHEMA` and `ALL_PRIVILEGES` on the
-catalog each return every schema, and neither reads their privileges. A service
-principal holding only one of them syncs its schemas and then fails on their
-grants.
+Schemas sync only under a synced catalog and metastore, so every requirement
+above still applies to a schema sync: the metastore requirement first, then the
+catalog requirement. A service principal that holds `MANAGE` on a catalog but
+neither owns the metastore nor holds Admin directly on an attached workspace
+fails at the metastore, before any catalog or schema is read.
+
+On top of those, for a schema's full grants list, and to grant or revoke a
+schema privilege, the connector requires the service principal to own the
+metastore, the catalog or the schema, hold `MANAGE` on the schema or on the
+catalog above it, or have Admin assigned directly on the workspace whose admins
+group owns the catalog. `USE_SCHEMA` and `ALL_PRIVILEGES` on the catalog do not
+replace `MANAGE`: without `MANAGE` or ownership, the sync fails at the catalog
+with `cannot read every privilege on catalog <name> through workspace
+<workspace>` and lists no schemas.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`
