@@ -16,6 +16,7 @@ const (
 const (
 	permissionAccountAdmin   = "Account admin"
 	permissionWorkspaceAdmin = "Workspace admin"
+	permissionMetastoreAdmin = "Metastore admin"
 	permissionUseCatalog     = "USE_CATALOG"
 	permissionUseSchema      = "USE_SCHEMA"
 )
@@ -92,7 +93,7 @@ var (
 		Id:          "catalog",
 		DisplayName: "Catalog",
 		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_APP},
-		Annotations: annotationsForStaticSecurableResourceType(securablePermissions(permissionUseCatalog)...),
+		Annotations: annotationsForStaticSecurableResourceType(securablePermissions(permissionUseCatalog, permissionMetastoreAdmin)...),
 	}
 
 	schemaResourceType = &v2.ResourceType{

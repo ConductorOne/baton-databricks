@@ -67,6 +67,11 @@ const (
 	// tells the operator.
 	catalogTrustRemedy = "the connector's service principal must own the metastore or the catalog, hold MANAGE on the catalog, " +
 		"or be assigned Admin directly on the workspace whose admins group owns it"
+
+	// catalogListRemedy is what a refusal to report a partial catalog list
+	// tells the operator. Workspace Admin is not enough, and neither is a group
+	// named as the owner.
+	catalogListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
 )
 
 // catalogPrivileges is the widest privilege set in Unity Catalog: BROWSE,
@@ -206,7 +211,9 @@ type catalogRoute struct {
 }
 
 // List reads a metastore's catalogs through every running in-scope workspace.
-// A catalog bound to only one of them is absent from the others.
+// A catalog bound to only one of them is absent from the others. A caller who
+// does not own the metastore is refused before any catalog is emitted, so
+// ConductorOne keeps the catalogs that caller cannot see.
 func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if parentResourceID.GetResourceType() != metastoreResourceType.Id {
 		return nil, nil, nil
@@ -223,6 +230,13 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 	routes, err := b.catalogRoutes(ctx, metastoreID, attr.Session, &annos)
 	if err != nil {
 		return nil, &rs.SyncOpResults{Annotations: annos}, err
+	}
+	if len(routes) > 0 && !ownsPrincipal(b.clientID, routes[0].MetastoreOwner) {
+		return nil, &rs.SyncOpResults{Annotations: annos}, status.Errorf(codes.PermissionDenied,
+			"databricks-connector: cannot list every catalog of metastore %s, "+
+				"and Databricks answers a partial catalog list with 200, "+
+				"so reporting it would revoke the catalogs ConductorOne cannot see; %s",
+			metastoreID, catalogListRemedy)
 	}
 	if bag.Current() == nil {
 		// The bag is a stack, so the routes go in backward to come out in order.
