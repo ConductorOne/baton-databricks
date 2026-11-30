@@ -371,14 +371,23 @@ and only the rows the caller may see, so the connector reads a metastore only
 through a workspace that passes that check. When no attached workspace does, the
 sync fails and ConductorOne keeps the grants it already has.
 
-For a catalog's full grants list, the service principal must own the metastore
-or the catalog itself, hold `MANAGE` on the catalog, or have Admin assigned
-directly on the workspace whose admins group owns that catalog. Ownership is
-matched against the service principal's own application ID, so a catalog owned
-by a group it belongs to does not count. Workspace Admin alone does not
-cover other catalogs. A non-owner using `MANAGE` also needs `USE_CATALOG` for
-catalog discovery. An incomplete grants list fails the sync rather than
-removing grants the connector cannot see.
+Listing the catalogs requires the service principal itself to be the metastore
+owner. The owner field has to be its application ID. A group set as the owner
+does not count, even when the service principal is a member of that group. A
+service principal that is not the owner fails the sync, including a workspace
+Admin, so ConductorOne keeps the catalogs that principal cannot see. Owning a
+catalog, or holding `USE_CATALOG` on it, makes that catalog appear; `MANAGE`
+alone does not. Neither makes the other catalogs appear, and neither proves the
+list is complete.
+
+Granting or revoking a catalog privilege requires the service principal to own
+the metastore or the catalog itself, hold `MANAGE` on the catalog, or have Admin
+assigned directly on the workspace whose admins group owns that catalog.
+Ownership is matched against the service principal's own application ID, so a
+catalog owned by a group it belongs to does not count. That check does not fail
+the sync: listing catalogs already requires metastore ownership, and that owner
+can read every privilege on them. An incomplete privilege list fails the grant
+or revoke rather than writing from the rows the caller can see.
 
 For a schema's full grants list, and to grant or revoke a schema privilege, the
 service principal must own the metastore, the catalog or the schema, hold
