@@ -394,7 +394,8 @@ service principal must own the metastore, the catalog or the schema, hold
 `MANAGE` on the schema or on the catalog above it, or have Admin assigned
 directly on the workspace whose admins group owns the catalog. Listing the
 schemas is a weaker requirement: `USE_SCHEMA` and `ALL_PRIVILEGES` on the
-catalog each return every schema, and neither reads their privileges. A service
+catalog each return every schema, and neither reads their privileges. `MANAGE`
+is not one of them: it reads the privileges and does not return the schemas. A service
 principal holding only one of them syncs its schemas and then fails on their
 grants.
 

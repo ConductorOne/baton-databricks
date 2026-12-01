@@ -238,7 +238,7 @@ If the service principal cannot list catalogs at all through one of those worksp
 
 Skip this section if you are not syncing schemas, or if the service principal is the **Metastore Admin**, owns the catalog, or is a direct **Admin** of the workspace whose admins group owns the catalog.
 
-**MANAGE** on the catalog lists every schema and reads who holds what on each one. **USE SCHEMA** and **ALL PRIVILEGES** are not substitutes: either one lists every schema, and then the sync fails on their grants.
+Listing the schemas and reading their privileges are two different rights on the catalog. **USE SCHEMA** or **ALL PRIVILEGES** lists every schema. **MANAGE** reads who holds what on each one, and it does not list them: Databricks shows a caller only the schemas it owns or holds **USE SCHEMA** on, so a service principal with only **MANAGE** gets a shorter list and the sync fails naming the catalog instead of reporting it. Grant it **MANAGE** and **USE SCHEMA** to cover both.
 
 <Warning>
 A catalog whose schemas cannot all be listed fails the sync with `cannot list every schema in catalog <name>`, and a schema whose privileges cannot all be read fails it with `cannot read every privilege on schema <name> through workspace <workspace>`.
