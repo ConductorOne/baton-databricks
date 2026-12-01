@@ -14,6 +14,7 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
+	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
@@ -79,7 +80,7 @@ func listSchemaChildren(
 
 	if bag.Current() == nil {
 		if err := pushSchemaChildRoute(ctx, client, clientID, workspaces, resourceType, noun,
-			metastoreID, catalogName, schemaName, bag, &annos); err != nil {
+			metastoreID, catalogName, schemaName, attr.Session, bag, &annos); err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, err
 		}
 		if bag.Current() == nil {
@@ -117,8 +118,8 @@ func listSchemaChildren(
 }
 
 // childListRemedy is what a refusal to sync a schema whose table or volume
-// listing is partial tells the operator to fix. USE_SCHEMA and MANAGE list
-// schemas; they do not list every table or volume.
+// listing is partial tells the operator to fix. USE_SCHEMA lists every schema
+// and does not list every table or volume.
 const childListRemedy = "the connector's service principal must own the metastore, the catalog or the schema, " +
 	"or hold ALL_PRIVILEGES on the catalog"
 
@@ -127,7 +128,9 @@ const childListRemedy = "the connector's service principal must own the metastor
 // catalog, serves the schema and proves the child listing complete. A workspace
 // that answers neither is skipped and the walk goes on. Pushing nothing empties
 // the listing, so that is reserved for a parent every workspace named as gone
-// with none refusing a read; any refusal left standing is an error instead.
+// with none refusing a read; any refusal left standing is an error instead. The
+// workspaces walked are the catalog's own route list, so this cannot end up
+// routing through a set the catalog syncer did not use.
 func pushSchemaChildRoute(
 	ctx context.Context,
 	client *databricks.Client,
@@ -136,32 +139,22 @@ func pushSchemaChildRoute(
 	resourceType *v2.ResourceType,
 	noun string,
 	metastoreID, catalogName, schemaName string,
+	store sessions.SessionStore,
 	bag *pagination.Bag,
 	annos *annotations.Annotations,
 ) error {
-	scope, err := scopedWorkspaces(ctx, client, workspaces, annos)
+	routes, err := catalogRoutes(ctx, client, workspaces, metastoreID, store, annos)
 	if err != nil {
 		return err
 	}
-
-	usable, pending, err := scope.attached(ctx, client, metastoreID, annos)
-	if err != nil {
-		return assignmentListError(metastoreID, err)
-	}
-	if len(usable) == 0 {
-		if len(pending) > 0 {
-			return status.Errorf(codes.FailedPrecondition,
-				"databricks-connector: metastore %s has no running workspace in sync scope", metastoreID)
-		}
-
+	if len(routes) == 0 {
+		// Emitting nothing is what deletes, so it is reserved for the case where
+		// the catalog syncer read the same empty list and emitted no parent either.
 		return nil
 	}
 
-	owner, err := metastoreOwner(ctx, client, metastoreID, annos)
-	// The metastore syncer removes the parent in the same sync.
-	if errors.Is(err, errMetastoreGone) {
-		return nil
-	}
+	owner := routes[0].MetastoreOwner
+	usable, err := workspacesFromRoutes(routes)
 	if err != nil {
 		return err
 	}
@@ -309,8 +302,8 @@ func pushSchemaChildRoute(
 }
 
 // childListingIsComplete is true when ListTables or ListVolumes returns every
-// child of the schema. USE_SCHEMA and MANAGE make the schema list complete.
-// They do not make the table or volume list complete.
+// child of the schema. USE_SCHEMA makes the schema list complete and does not
+// make this one complete. ALL_PRIVILEGES is the only privilege that covers both.
 func childListingIsComplete(
 	ctx context.Context,
 	client *databricks.Client,

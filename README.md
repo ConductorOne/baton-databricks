@@ -416,10 +416,9 @@ schema or the object itself, hold `MANAGE` on the object, its schema or its
 catalog, or have Admin assigned directly on the workspace whose admins group
 owns the catalog. Listing them is a separate right, and a stricter one than
 listing the schemas: ownership of the metastore, the catalog or the schema, that
-same Admin standing, or `ALL_PRIVILEGES` on the catalog. `USE_SCHEMA` and
-`MANAGE` return every schema and neither returns every table or volume, so a
-service principal holding only one of them syncs the schemas and then fails on
-their children.
+same Admin standing, or `ALL_PRIVILEGES` on the catalog. `USE_SCHEMA` returns
+every schema and does not return every table or volume, so a service principal
+holding only it syncs the schemas and then fails on their children.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`
