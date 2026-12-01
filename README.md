@@ -163,8 +163,8 @@ To instead exclude specific workspaces from the sync, pass them to the
 list. Each entry can be a workspace name, deployment name, or numeric workspace
 ID. Excluded workspaces and their roles are skipped entirely. A metastore
 attached only to excluded workspaces is not synced, and its grants are removed
-from ConductorOne. Catalogs reachable only through excluded workspaces are also
-left out.
+from ConductorOne. Catalogs reachable only through excluded workspaces, and their
+schemas, are also left out.
 
 ## Incremental sync
 
@@ -427,7 +427,7 @@ schema or on the catalog above it, or have Admin assigned directly on the
 workspace whose admins group owns the catalog. `USE_SCHEMA` and
 `ALL_PRIVILEGES` on the catalog do not replace `MANAGE`: without `MANAGE` or
 ownership, the grant or revoke fails with `cannot read every privilege on
-catalog <name> through workspace <workspace>`.
+schema <name> through workspace <workspace>`.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`

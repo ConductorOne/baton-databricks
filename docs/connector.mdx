@@ -243,10 +243,10 @@ Schemas sync under their catalog and metastore, so the service principal itself 
 
 Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema privileges from C1. The metastore owner already lists every schema and reads who holds what on each one.
 
-To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes.
+To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
 <Warning>
-A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. A catalog whose schemas cannot all be listed fails it with `cannot list every schema in catalog <name>`, and a schema whose privileges cannot all be read fails it with `cannot read every privilege on schema <name> through workspace <workspace>`. A grant or revoke whose caller cannot read the catalog's full privilege list fails with `cannot read every privilege on catalog <name> through workspace <workspace>`.
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. If the metastore owner changes while a sync runs, the sync can instead fail with `cannot list every schema in catalog <name>`.
 </Warning>
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
@@ -332,8 +332,8 @@ To complete this task, you'll need:
   <Step>
   Optionally, narrow what the connector syncs:
 
-    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores and catalogs sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
-    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore or catalog that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
+    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores, catalogs and schemas sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
+    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore, catalog or schema that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
 
   Fill in **Workspaces** or **Exclude Workspaces**, not both.
   </Step>
