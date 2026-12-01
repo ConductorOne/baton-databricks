@@ -17,6 +17,7 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/pagination"
 	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
+	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
@@ -50,7 +51,7 @@ const (
 	schemaTrustRemedy = "the connector's service principal must own the metastore, the parent catalog or the schema, hold MANAGE on the schema or " +
 		"on the parent catalog, or be assigned Admin directly on the workspace whose admins group owns the parent catalog"
 
-	schemaListRemedy = "the connector's service principal must own the metastore or the catalog, hold MANAGE, USE_SCHEMA or ALL_PRIVILEGES on the catalog, " +
+	schemaListRemedy = "the connector's service principal must own the metastore or the catalog, hold USE_SCHEMA or ALL_PRIVILEGES on the catalog, " +
 		"or be assigned Admin directly on the workspace whose admins group owns the catalog"
 
 	errorCodeSchemaGone = "SCHEMA_DOES_NOT_EXIST"
@@ -62,10 +63,11 @@ var schemaPrivileges = slices.DeleteFunc(slices.Clone(catalogPrivileges), func(p
 	return slices.Contains([]string{"BROWSE", "CREATE_SCHEMA", "USE_CATALOG"}, privilege)
 })
 
-// schemaListingPrivileges each make ListSchemas return every schema in the
-// catalog. A complete listing does not need MANAGE: USE_SCHEMA and ALL_PRIVILEGES
-// carry it too, and neither of those makes a privilege read complete.
-var schemaListingPrivileges = []string{privilegeManage, "USE_SCHEMA", "ALL_PRIVILEGES"}
+// schemaListingPrivileges is what the connector accepts on the catalog as proof
+// that its schema listing is complete. MANAGE is deliberately not one of them,
+// and neither of these proves a privilege read complete. The measurement behind
+// both is in docs/docs-info.md.
+var schemaListingPrivileges = []string{"USE_SCHEMA", "ALL_PRIVILEGES"}
 
 var schemaLevel = securableLevel{
 	securableType:   databricks.SecurableSchema,
@@ -198,7 +200,7 @@ func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 	}
 
 	if bag.Current() == nil {
-		if err := b.pushRoute(ctx, metastoreID, catalogName, bag, &annos); err != nil {
+		if err := b.pushRoute(ctx, metastoreID, catalogName, attr.Session, bag, &annos); err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, err
 		}
 		if bag.Current() == nil {
@@ -248,38 +250,30 @@ func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 	return rv, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextToken}, nil
 }
 
-// pushRoute records the first running in-scope workspace that both lists the
-// catalog and can read every schema, and refuses when none can: returning no
-// schemas would make C1 delete them.
+// pushRoute records the first workspace of the catalog's own route list that
+// both lists the catalog and can read every schema, and refuses when none can:
+// returning no schemas would make C1 delete them. The list is the one the
+// catalog was emitted from, so this cannot end up routing through a workspace
+// set the catalog syncer did not use.
 func (b *schemaBuilder) pushRoute(
 	ctx context.Context,
 	metastoreID, catalogName string,
+	store sessions.SessionStore,
 	bag *pagination.Bag,
 	annos *annotations.Annotations,
 ) error {
-	scope, err := scopedWorkspaces(ctx, b.client, b.workspaces, annos)
+	routes, err := catalogRoutes(ctx, b.client, b.workspaces, metastoreID, store, annos)
 	if err != nil {
 		return err
 	}
-
-	usable, pending, err := scope.attached(ctx, b.client, metastoreID, annos)
-	if err != nil {
-		return assignmentListError(metastoreID, err)
-	}
-	if len(usable) == 0 {
-		if len(pending) > 0 {
-			return status.Errorf(codes.FailedPrecondition,
-				"databricks-connector: metastore %s has no running workspace in sync scope", metastoreID)
-		}
-
+	if len(routes) == 0 {
+		// Emitting nothing is what deletes, so it is reserved for the case where
+		// the catalog syncer read the same empty list and emitted no parent either.
 		return nil
 	}
 
-	owner, err := metastoreOwner(ctx, b.client, metastoreID, annos)
-	// The metastore syncer removes the parent in the same sync.
-	if errors.Is(err, errMetastoreGone) {
-		return nil
-	}
+	owner := routes[0].MetastoreOwner
+	usable, err := workspacesFromRoutes(routes)
 	if err != nil {
 		return err
 	}
@@ -381,7 +375,7 @@ func schemaListingError(catalogName, workspace string, err error) error {
 
 // schemaListingIsComplete is true when ListSchemas returns every schema of the
 // catalog: ownership, a direct Admin of the owning admins group's workspace,
-// MANAGE, USE_SCHEMA or ALL_PRIVILEGES each settle it. It reports errCatalogGone
+// USE_SCHEMA or ALL_PRIVILEGES each settle it. It reports errCatalogGone
 // when Databricks names the catalog missing.
 func schemaListingIsComplete(
 	ctx context.Context,

@@ -226,7 +226,7 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 	}
 
 	ctx = context.WithValue(ctx, syncSessionKey{}, attr.Session)
-	routes, err := b.catalogRoutes(ctx, metastoreID, attr.Session, &annos)
+	routes, err := catalogRoutes(ctx, b.client, b.workspaces, metastoreID, attr.Session, &annos)
 	if err != nil {
 		return nil, &rs.SyncOpResults{Annotations: annos}, err
 	}
@@ -317,7 +317,14 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 
 // catalogRoutes reuses the metastore's routes from this sync. A targeted sync
 // without a metastore List resolves them live and remembers the result.
-func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, store sessions.SessionStore, annos *annotations.Annotations) ([]catalogRoute, error) {
+func catalogRoutes(
+	ctx context.Context,
+	client *databricks.Client,
+	workspaces map[string]struct{},
+	metastoreID string,
+	store sessions.SessionStore,
+	annos *annotations.Annotations,
+) ([]catalogRoute, error) {
 	key := catalogRoutesKey(metastoreID)
 	routes, found, err := session.GetJSON[[]catalogRoute](ctx, store, key)
 	if err != nil {
@@ -326,7 +333,7 @@ func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, 
 	if found {
 		return routes, nil
 	}
-	routes, err = b.resolveCatalogRoutes(ctx, metastoreID, annos)
+	routes, err = resolveCatalogRoutes(ctx, client, workspaces, metastoreID, annos)
 	if err != nil {
 		return nil, err
 	}
@@ -336,12 +343,18 @@ func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, 
 	return routes, nil
 }
 
-func (b *catalogBuilder) resolveCatalogRoutes(ctx context.Context, metastoreID string, annos *annotations.Annotations) ([]catalogRoute, error) {
-	scope, err := scopedWorkspaces(ctx, b.client, b.workspaces, annos)
+func resolveCatalogRoutes(
+	ctx context.Context,
+	client *databricks.Client,
+	workspaces map[string]struct{},
+	metastoreID string,
+	annos *annotations.Annotations,
+) ([]catalogRoute, error) {
+	scope, err := scopedWorkspaces(ctx, client, workspaces, annos)
 	if err != nil {
 		return nil, err
 	}
-	usable, pending, err := scope.attached(ctx, b.client, metastoreID, annos)
+	usable, pending, err := scope.attached(ctx, client, metastoreID, annos)
 	if errors.Is(err, errMetastoreGone) {
 		return nil, nil
 	}
@@ -354,7 +367,7 @@ func (b *catalogBuilder) resolveCatalogRoutes(ctx context.Context, metastoreID s
 		}
 		return nil, nil
 	}
-	owner, err := metastoreOwner(ctx, b.client, metastoreID, annos)
+	owner, err := metastoreOwner(ctx, client, metastoreID, annos)
 	if errors.Is(err, errMetastoreGone) {
 		return nil, nil
 	}
