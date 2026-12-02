@@ -246,7 +246,7 @@ Skip the rest of this section if you are not syncing schemas, or if you will not
 To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
 <Warning>
-A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed.
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. If the metastore owner changes after catalog listing, a schema that the connector cannot completely list fails the sync with `cannot list every schema in catalog <name>`.
 </Warning>
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
