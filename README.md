@@ -312,14 +312,13 @@ privilege back to this group after revocation.
 `MANAGE` and `ALL_PRIVILEGES` are not offered: Databricks rejects both at the
 metastore level.
 
-`ALL_PRIVILEGES` names a set of privileges, not a single privilege. Databricks
-stores it as one token and resolves the set when an access check runs, so the
-privileges it covers are never written to the row. Revoking `ALL_PRIVILEGES`
-removes the token and every privilege in the set, including privileges that were
-granted in their own right. The connector sends that removal unchanged, and
-reports the grants that went with it so C1 retires them with the same revoke
-instead of waiting for the next sync. Privileges outside the set, such as
-`MANAGE`, `READ_METADATA` and `EXTERNAL_USE_SCHEMA`, are untouched.
+`ALL_PRIVILEGES` names a set of privileges, not a single privilege. Revoking it
+removes every privilege in the set, including privileges that were granted in
+their own right. The connector reports those grants with the revoke, so C1
+retires them at once on a tenant where connector-reported grant revocation is
+turned on, and shows them until the next sync where it is not. Privileges
+outside the set, such as `MANAGE`, `READ_METADATA` and `EXTERNAL_USE_SCHEMA`,
+are untouched.
 
 The reverse case is not reconciled. While a principal holds `ALL_PRIVILEGES`, it
 has every privilege in the set. Revoking one of them removes its row, and C1
