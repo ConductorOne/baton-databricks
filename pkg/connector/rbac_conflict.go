@@ -25,9 +25,10 @@ const rbacConflictDetailMarker = "Internal RBAC store resource conflict"
 //     decides the outcome — true reports success, false (or an error, fail closed) fails.
 //   - any other error is returned untouched, never retried.
 //
-// alreadyApplied reads back the group's current state and reports whether the intended
-// change is already in place, so a stale-conflict 409 is never masked as success unless the
-// desired state is really there.
+// alreadyApplied reads back the group's current rule sets (cache bypassed, so the read
+// decides the outcome on fresh state) and reports whether the intended change is already in
+// place, so a stale-conflict 409 is never masked as success unless the desired state is
+// really there.
 func (g *groupBuilder) updateRuleSetsResolvingConflict(ctx context.Context, workspaceId, groupId string, ruleSets []databricks.RuleSet, alreadyApplied func() (bool, error)) error {
 	_, err := g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId, ruleSets)
 	if err == nil {

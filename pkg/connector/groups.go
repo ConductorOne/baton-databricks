@@ -441,7 +441,8 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 	}
 
 	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+		// the read-back decides the write's outcome, so it must bypass the response cache
+		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {
 			return false, err
 		}
@@ -589,7 +590,8 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 	}
 
 	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+		// the read-back decides the write's outcome, so it must bypass the response cache
+		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {
 			return false, err
 		}

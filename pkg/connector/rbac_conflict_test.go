@@ -455,6 +455,12 @@ func TestGroupRevokeRBACConflictReadBackAbsentSucceedsThroughBuilder(t *testing.
 	targetGroup := testTargetGroupResource(t, "g-target")
 	entitlement := ent.NewAssignmentEntitlement(targetGroup, groupManagerEntitlement)
 
+	// Simulate the production steady state: the client already holds an etag from prior
+	// reads, so the pre-write list GET and the read-back GET share one uhttp cache key. The
+	// read-back must still reach the wire (ListRuleSetsNoCache) — under a cache-eligible
+	// read-back this test fails closed on the stale pre-write body.
+	g.client.UpdateEtag("etag-1")
+
 	_, err := g.Revoke(context.Background(), &v2.Grant{Principal: testNumericUser(t), Entitlement: entitlement})
 	if err != nil {
 		t.Fatalf("Revoke whose desired state is already applied returned error: %v", err)

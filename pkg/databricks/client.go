@@ -930,6 +930,36 @@ func (c *Client) ListRuleSets(
 	*v2.RateLimitDescription,
 	error,
 ) {
+	return c.listRuleSets(ctx, c.Get, workspaceId, resourceType, resourceId)
+}
+
+// ListRuleSetsNoCache is ListRuleSets that bypasses the uhttp response cache. Reads that
+// decide a write's outcome must see the current rule sets, not a cached pre-write copy
+// (same rationale as GetGroupNoCache).
+func (c *Client) ListRuleSetsNoCache(
+	ctx context.Context,
+	workspaceId string,
+	resourceType string,
+	resourceId string,
+) (
+	[]RuleSet,
+	*v2.RateLimitDescription,
+	error,
+) {
+	return c.listRuleSets(ctx, c.getNoCache, workspaceId, resourceType, resourceId)
+}
+
+func (c *Client) listRuleSets(
+	ctx context.Context,
+	get func(context.Context, *url.URL, interface{}, ...Vars) (*v2.RateLimitDescription, error),
+	workspaceId string,
+	resourceType string,
+	resourceId string,
+) (
+	[]RuleSet,
+	*v2.RateLimitDescription,
+	error,
+) {
 	var u *url.URL
 	if workspaceId == "" {
 		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountRuleSetsEndpoint, c.accountId))
@@ -946,7 +976,7 @@ func (c *Client) ListRuleSets(
 		RuleSets []RuleSet `json:"grant_rules"`
 		Etag     string    `json:"etag"`
 	}
-	ratelimitData, err := c.Get(ctx, u, &res, NewNameVars(resourcePayload, c.etag))
+	ratelimitData, err := get(ctx, u, &res, NewNameVars(resourcePayload, c.etag))
 	if err != nil {
 		return nil, ratelimitData, nameWorkspace403Remedy(workspaceId, err)
 	}
