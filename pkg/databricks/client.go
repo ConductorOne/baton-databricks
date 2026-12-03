@@ -429,6 +429,29 @@ func (c *Client) PatchGroup(ctx context.Context, workspaceId, groupId string, op
 	return c.Patch(ctx, u, body, nil)
 }
 
+// PatchUser applies SCIM PATCH operations to a user, changing only the attributes the
+// operations target. A user ID that is not all digits is rejected before any request,
+// since it would change the URL path.
+func (c *Client) PatchUser(ctx context.Context, workspaceId, userId string, operations ...PatchOperation) (*v2.RateLimitDescription, error) {
+	if err := validateUserID(userId); err != nil {
+		return nil, err
+	}
+
+	var u *url.URL
+	if workspaceId == "" {
+		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), userId)
+	} else {
+		u = c.workspaceUrl(workspaceId).JoinPath(usersEndpoint, userId)
+	}
+
+	body := PatchRequest{
+		Schemas:    []string{PatchOpSchema},
+		Operations: operations,
+	}
+
+	return c.Patch(ctx, u, body, nil)
+}
+
 func (c *Client) FindGroupID(
 	ctx context.Context,
 	workspaceId string,

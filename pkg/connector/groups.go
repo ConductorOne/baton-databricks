@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -441,17 +440,15 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 		})
 	}
 
-	_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId.Resource, ruleSets)
-	if err != nil {
-		var apiErr *databricks.APIError
-		if errors.As(err, &apiErr) {
-			if apiErr.StatusCode == http.StatusConflict {
-				if apiErr.Detail == databricks.AlreadyExists {
-					return nil, nil
-				}
-			}
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
+		fresh, _, err := g.client.GetGroupNoCache(ctx, workspaceId, groupId.Resource, databricks.NewGroupRolesAttrVars())
+		if err != nil {
+			return false, err
 		}
-		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return groupHasPermission(fresh, workspaceId != "", role), nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return nil, nil
@@ -586,17 +583,16 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 		return nil, nil
 	}
 
-	_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId.Resource, ruleSets)
-	if err != nil {
-		var apiErr *databricks.APIError
-		if errors.As(err, &apiErr) {
-			if apiErr.StatusCode == http.StatusConflict {
-				if apiErr.Detail == databricks.AlreadyExists {
-					return nil, nil
-				}
-			}
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
+		fresh, _, err := g.client.GetGroupNoCache(ctx, workspaceId, groupId.Resource, databricks.NewGroupRolesAttrVars())
+		if err != nil {
+			return false, err
 		}
-		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		// already revoked when the entitlement is no longer on the group
+		return !groupHasPermission(fresh, workspaceId != "", role), nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return nil, nil
