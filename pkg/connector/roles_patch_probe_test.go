@@ -8,7 +8,6 @@ package connector
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/conductorone/baton-databricks/pkg/databricks"
@@ -97,8 +96,6 @@ func TestRemoveValueOpProbeBodyPinned(t *testing.T) {
 		t.Errorf("add op value = %v, want [{\"value\": %q}]", vals, WorkspaceAccessRole)
 	}
 
-	// The remove filter path must never be the bare attribute (that would wipe every value).
-	if !strings.Contains(`roles[value eq "`+AccountAdminRole+`"]`, "value eq ") {
-		t.Fatal("remove pin lost its filter form")
-	}
+	// The remove filter path must never be the bare attribute (that would wipe every value);
+	// the filter form itself is already pinned exactly by the assertOneOp comparison above.
 }

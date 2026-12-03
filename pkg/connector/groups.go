@@ -441,14 +441,19 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 	}
 
 	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.GetGroupNoCache(ctx, workspaceId, groupId.Resource, databricks.NewGroupRolesAttrVars())
+		fresh, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {
 			return false, err
 		}
-		return groupHasPermission(fresh, workspaceId != "", role), nil
+		for _, ruleSet := range fresh {
+			if ruleSet.Role == role {
+				return slices.Contains(ruleSet.Principals, principalID), nil
+			}
+		}
+		return false, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	return nil, nil
@@ -584,15 +589,21 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 	}
 
 	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.GetGroupNoCache(ctx, workspaceId, groupId.Resource, databricks.NewGroupRolesAttrVars())
+		fresh, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {
 			return false, err
 		}
-		// already revoked when the entitlement is no longer on the group
-		return !groupHasPermission(fresh, workspaceId != "", role), nil
+		// already revoked when the principal is no longer in the role's rule set (a rule set
+		// that is gone entirely is also already revoked)
+		for _, ruleSet := range fresh {
+			if ruleSet.Role == role {
+				return !slices.Contains(ruleSet.Principals, principalId), nil
+			}
+		}
+		return true, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (principal %s): %w", groupId.Resource, grant.Principal.Id.Resource, err)
 	}
 
 	return nil, nil

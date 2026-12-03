@@ -510,3 +510,246 @@ func TestUserGrantPATCHRejected400SurfacesError(t *testing.T) {
 		t.Errorf("wrapped APIError.StatusCode = %d, want 400", apiErr.StatusCode)
 	}
 }
+
+// TestRoleRevokeUserPrincipalStillWorks is the revoke-side control for the user write path
+// (plan AC1): a user who HOLDS the account role gets exactly one remove-op SCIM PATCH —
+// never a whole-object PUT — and the Revoke succeeds.
+func TestRoleRevokeUserPrincipalStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[{"value":"account_admin"}],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke for a user holding the role failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Schemas) != 1 || capturedPatch.Schemas[0] != databricks.PatchOpSchema {
+		t.Errorf("PATCH schemas = %v, want [%s]", capturedPatch.Schemas, databricks.PatchOpSchema)
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `roles[value eq "`+AccountAdminRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove roles[value eq %q]", op.Op, op.Path, AccountAdminRole)
+	}
+	if op.Value != nil {
+		t.Errorf("remove op must not carry a value, got %v", op.Value)
+	}
+
+	raw, err := json.Marshal(capturedPatch)
+	if err != nil {
+		t.Fatalf("marshal PATCH body: %v", err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{`"userName"`, `"emails"`, `"displayName"`, `"active"`, `"groups"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("PATCH body carries full-object field %s: %s", forbidden, body)
+		}
+	}
+}
+
+// TestRoleGrantUserWorkspaceEntitlementStillWorks covers the workspace half of the user write
+// path (plan AC1): granting a workspace entitlement PATCHes a single add op on the
+// entitlements attribute over the workspace-plane URL.
+func TestRoleGrantUserWorkspaceEntitlementStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","entitlements":[],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, true))
+	if err != nil {
+		t.Fatalf("Grant of a workspace entitlement failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "add" || op.Path != "entitlements" {
+		t.Errorf("PATCH op = %s %s, want add entitlements", op.Op, op.Path)
+	}
+	added, ok := op.Value.([]any)
+	if !ok || len(added) != 1 {
+		t.Errorf("PATCH added entitlements = %+v, want exactly one value", op.Value)
+	} else if entry, ok := added[0].(map[string]any); !ok || entry["value"] != WorkspaceAccessRole {
+		t.Errorf("PATCH added entitlements = %+v, want only %s", op.Value, WorkspaceAccessRole)
+	}
+}
+
+// TestRoleRevokeUserWorkspaceEntitlementStillWorks covers the workspace half of the user
+// revoke path (plan AC1): revoking a held workspace entitlement PATCHes a single remove op
+// with the filter path form on the entitlements attribute.
+func TestRoleRevokeUserWorkspaceEntitlementStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","entitlements":[{"value":"` + WorkspaceAccessRole + `"}],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, true)})
+	if err != nil {
+		t.Fatalf("Revoke of a held workspace entitlement failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `entitlements[value eq "`+WorkspaceAccessRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove entitlements[value eq %q]", op.Op, op.Path, WorkspaceAccessRole)
+	}
+}
+
+// TestUserGrantNoGroupsUserStillSingleOpPatch is the AC3 control: a user WITHOUT account-group
+// membership flows through the same single-op PATCH (the narrowing never broadens), and the
+// GET fixture carries no groups key at all.
+func TestUserGrantNoGroupsUserStillSingleOpPatch(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, false))
+	if err != nil {
+		t.Fatalf("Grant for a no-groups user failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "add" || op.Path != "roles" {
+		t.Errorf("PATCH op = %s %s, want add roles", op.Op, op.Path)
+	}
+	raw, err := json.Marshal(capturedPatch)
+	if err != nil {
+		t.Fatalf("marshal PATCH body: %v", err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{`"userName"`, `"emails"`, `"displayName"`, `"active"`, `"groups"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("PATCH body carries full-object field %s: %s", forbidden, body)
+		}
+	}
+}
+
+// TestUserRevokeNoGroupsUserStillSingleOpPatch is the revoke half of the AC3 no-groups
+// control: a user WITHOUT account-group membership who HOLDS the role still gets exactly one
+// remove-op PATCH.
+func TestUserRevokeNoGroupsUserStillSingleOpPatch(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[{"value":"account_admin"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke for a no-groups user failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `roles[value eq "`+AccountAdminRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove roles[value eq %q]", op.Op, op.Path, AccountAdminRole)
+	}
+}

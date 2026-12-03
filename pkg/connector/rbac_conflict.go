@@ -49,7 +49,11 @@ func (g *groupBuilder) updateRuleSetsResolvingConflict(ctx context.Context, work
 
 	backoff := time.Second
 	for range 3 {
-		time.Sleep(backoff)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("databricks-connector: failed to update rule sets for group %s: %w", groupId, ctx.Err())
+		case <-time.After(backoff):
+		}
 		backoff *= 2
 
 		_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId, ruleSets)
