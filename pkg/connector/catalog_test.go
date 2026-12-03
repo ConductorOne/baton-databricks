@@ -232,31 +232,41 @@ func (f *fakeCatalogAccount) apply(catalog string, change map[string]any) {
 	}
 	kept := f.assignments[catalog][:0]
 	for _, assignment := range f.assignments[catalog] {
-		if !addresses(assignment, change) || !removesAny(assignment, remove) {
+		if fmt.Sprint(assignment["principal_id"]) != fmt.Sprint(change["principal_id"]) {
 			kept = append(kept, assignment)
+
+			continue
 		}
+		left := privilegesLeft(assignment["privileges"].([]string), remove[0].(string))
+		if len(left) == 0 {
+			continue
+		}
+		assignment["privileges"] = left
+		kept = append(kept, assignment)
 	}
 	f.assignments[catalog] = kept
 }
 
-// addresses reports whether the change names this assignment, by principal id
-// or by principal name. A change carries one or the other, never both.
-func addresses(assignment, change map[string]any) bool {
-	if id, ok := change["principal_id"]; ok {
-		return fmt.Sprint(assignment["principal_id"]) == fmt.Sprint(id)
-	}
+// macroSurvivors is what this fixture keeps on a removal of ALL_PRIVILEGES.
+// The measurement behind it is in docs/docs-info.md.
+var macroSurvivors = []string{"EXTERNAL_USE_SCHEMA", "MANAGE", "READ_METADATA"}
 
-	return fmt.Sprint(assignment["principal"]) == fmt.Sprint(change["principal"])
-}
-
-func removesAny(assignment map[string]any, remove []any) bool {
-	for _, privilege := range remove {
-		if slices.Contains(assignment["privileges"].([]string), privilege.(string)) {
-			return true
+// privilegesLeft applies one removal to a row, clearing everything outside
+// macroSurvivors when that removal is ALL_PRIVILEGES.
+func privilegesLeft(held []string, removed string) []string {
+	left := make([]string, 0, len(held))
+	for _, privilege := range held {
+		if privilege == removed {
+			continue
 		}
+		if removed == "ALL_PRIVILEGES" && !slices.Contains(macroSurvivors, privilege) {
+			continue
+		}
+
+		left = append(left, privilege)
 	}
 
-	return false
+	return left
 }
 
 func newTestCatalogBuilder(t *testing.T, f *fakeCatalogAccount, allowlist []string, sync syncPrincipals) *catalogBuilder {
@@ -813,104 +823,49 @@ func TestCatalogRevokeRemovesByIDAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// ConductorOne revokes one entitlement at a time, so the privileges beside it
-// are separate grants it did not ask to retire. This asserts the request the
-// connector builds to keep them; what Databricks does with ALL_PRIVILEGES, and
-// when it was measured, is in docs/docs-info.md.
-func TestCatalogRevokingAllPrivilegesKeepsTheOtherPrivileges(t *testing.T) {
+// A removal can retire more grants than the one it names, and C1 learns that
+// from the annotation rather than from the next sync.
+func TestCatalogRevokeReportsTheGrantsItAlsoRetired(t *testing.T) {
 	f := catalogProvisioningAccount()
 	f.assignments["main"] = []map[string]any{{
 		"principal":    "alice@example.com",
 		"principal_id": 1,
-		"privileges":   []string{"ALL_PRIVILEGES", "USE_CATALOG", "SELECT"},
+		"privileges":   []string{"ALL_PRIVILEGES", "SELECT", "USE_CATALOG", "MANAGE"},
 	}}
 	b := newTestCatalogBuilder(t, f, nil, syncPrincipals{})
 	g := grant.NewGrant(testCatalog(t, "main", "someone", "wsa"), "ALL_PRIVILEGES", alice.GetId())
 
-	if _, err := b.Revoke(context.Background(), g); err != nil {
+	annos, err := b.Revoke(context.Background(), g)
+	if err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
-	if len(f.patches) != 1 {
-		t.Fatalf("patches = %v, want exactly one request", f.patches)
+	reported := &v2.GrantsRevoked{}
+	found, err := annos.Pick(reported)
+	if err != nil {
+		t.Fatalf("Pick: %v", err)
 	}
-	patch := f.patches[0]
-	// The connector names the principal on this change, because the add cannot be
-	// addressed by principal id.
-	if patch["principal"] != "alice@example.com" || patch["principal_id"] != nil {
-		t.Errorf("patch addressed %v / id %v, want the principal named", patch["principal"], patch["principal_id"])
+	if !found {
+		t.Fatal("no GrantsRevoked annotation, want the privileges the removal also retired")
 	}
-	if got := fmt.Sprint(patch["remove"]); got != "[ALL_PRIVILEGES]" {
-		t.Errorf("remove = %s, want [ALL_PRIVILEGES]", got)
+	var names []string
+	for _, reportedGrant := range reported.GetGrants() {
+		names = append(names, parseEntitlementPrivilegeOrFail(t, reportedGrant.GetEntitlement().GetId()))
 	}
-	added, _ := patch["add"].([]any)
-	var addedNames []string
-	for _, privilege := range added {
-		addedNames = append(addedNames, privilege.(string))
-	}
-	slices.Sort(addedNames)
-	if !slices.Equal(addedNames, []string{"SELECT", "USE_CATALOG"}) {
-		t.Errorf("add = %v, want the other privileges the principal held", addedNames)
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"SELECT", "USE_CATALOG"}) {
+		t.Errorf("reported %v, want the privileges that went with ALL_PRIVILEGES", names)
 	}
 }
 
-// Revoking anything else stays a plain removal, so no add rides back with it.
-func TestCatalogRevokingOnePrivilegeAddsNothingBack(t *testing.T) {
-	f := catalogProvisioningAccount()
-	f.assignments["main"] = []map[string]any{{
-		"principal":    "alice@example.com",
-		"principal_id": 1,
-		"privileges":   []string{"ALL_PRIVILEGES", "USE_CATALOG", "SELECT"},
-	}}
-	b := newTestCatalogBuilder(t, f, nil, syncPrincipals{})
-	g := grant.NewGrant(testCatalog(t, "main", "someone", "wsa"), "SELECT", alice.GetId())
-
-	if _, err := b.Revoke(context.Background(), g); err != nil {
-		t.Fatalf("Revoke: %v", err)
-	}
-	if len(f.patches) != 1 {
-		t.Fatalf("patches = %v, want exactly one request", f.patches)
-	}
-	if add, ok := f.patches[0]["add"]; ok {
-		t.Errorf("add = %v, want no privileges granted back", add)
-	}
-}
-
-// ConductorOne can ask to retire the entitlement again after the privilege is
-// already gone: a stale grant, a duplicate request, a retry of one that landed.
-// The row still holds the privileges beside it, so the removal still has to
-// carry them back. Reading the row by the privilege being revoked would find
-// nothing here and send the removal alone.
-func TestCatalogRevokingAllPrivilegesKeepsTheOthersWhenItIsNotHeld(t *testing.T) {
-	f := catalogProvisioningAccount()
-	f.assignments["main"] = []map[string]any{{
-		"principal":    "alice@example.com",
-		"principal_id": 1,
-		"privileges":   []string{"USE_CATALOG", "SELECT"},
-	}}
-	b := newTestCatalogBuilder(t, f, nil, syncPrincipals{})
-	g := grant.NewGrant(testCatalog(t, "main", "someone", "wsa"), "ALL_PRIVILEGES", alice.GetId())
-
-	if _, err := b.Revoke(context.Background(), g); err != nil {
-		t.Fatalf("Revoke: %v", err)
+func parseEntitlementPrivilegeOrFail(t *testing.T, entitlementID string) string {
+	t.Helper()
+	privilege, err := parseEntitlementPrivilege(entitlementID)
+	if err != nil {
+		t.Fatalf("parseEntitlementPrivilege(%q): %v", entitlementID, err)
 	}
 
-	if len(f.patches) != 1 {
-		t.Fatalf("patches = %v, want exactly one request", f.patches)
-	}
-	patch := f.patches[0]
-	if patch["principal"] != "alice@example.com" || patch["principal_id"] != nil {
-		t.Errorf("patch addressed %v / id %v, want the principal named", patch["principal"], patch["principal_id"])
-	}
-	added, _ := patch["add"].([]any)
-	var addedNames []string
-	for _, privilege := range added {
-		addedNames = append(addedNames, privilege.(string))
-	}
-	slices.Sort(addedNames)
-	if !slices.Equal(addedNames, []string{"SELECT", "USE_CATALOG"}) {
-		t.Errorf("add = %v, want the privileges the principal still held", addedNames)
-	}
+	return privilege
 }
 
 // Only the error_code proves the catalog is gone. A bare 404 on the privilege
