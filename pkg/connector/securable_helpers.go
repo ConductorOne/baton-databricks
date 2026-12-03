@@ -366,6 +366,14 @@ func (c change) matchHeld(assignments []databricks.PrivilegeAssignment) (databri
 	return matchHeldPrivilege(assignments, c.scimID, c.principalName, c.privilege)
 }
 
+// matchHeldRow finds this principal's assignment whatever it carries. The
+// removal is built from the whole row, not from the one privilege being
+// retired, so that a privilege the request must keep is not missed when the
+// privilege being revoked is absent.
+func (c change) matchHeldRow(assignments []databricks.PrivilegeAssignment) (databricks.PrivilegeAssignment, bool) {
+	return matchHeldPrivilege(assignments, c.scimID, c.principalName, "")
+}
+
 func (c change) updateError(verb string, err error) error {
 	if isForbiddenError(err) {
 		return uhttp.WrapErrors(codes.PermissionDenied,
@@ -424,6 +432,47 @@ func (o securableOps) grant(
 	return annos, nil
 }
 
+// privilegeAllPrivileges is the one privilege the revoke path does not treat
+// like the others. What it does to the rest of the row, when that was measured
+// and against which levels, is in docs/docs-info.md; re-measure before relying
+// on it.
+const privilegeAllPrivileges = "ALL_PRIVILEGES"
+
+// keptOnRevoke lists the privileges the revoke must grant back, so that
+// retiring one entitlement does not retire the separate grants beside it. Only
+// privilegeAllPrivileges keeps anything; for every other privilege the removal
+// stays a plain removal. Returning a non-empty list commits the caller to
+// naming the principal, and the list is taken from the row rather than from the
+// privilege, so it is right even when the principal does not hold that token.
+func keptOnRevoke(privilege string, held databricks.PrivilegeAssignment) []string {
+	if privilege != privilegeAllPrivileges {
+		return nil
+	}
+
+	kept := make([]string, 0, len(held.Privileges))
+	for _, p := range held.Privileges {
+		if p != privilege {
+			kept = append(kept, p)
+		}
+	}
+
+	return kept
+}
+
+// missingFromEcho reports which of the kept privileges the PATCH did not echo
+// back. A 2xx alone does not establish that a change was applied, so the echo
+// is what the caller treats as proof; the grant path reads it the same way.
+func missingFromEcho(kept []string, scimID, principalName string, echo []databricks.PrivilegeAssignment) []string {
+	var missing []string
+	for _, privilege := range kept {
+		if _, held := matchHeldPrivilege(echo, scimID, principalName, privilege); !held {
+			missing = append(missing, privilege)
+		}
+	}
+
+	return missing
+}
+
 // revoke removes one privilege. Databricks no-ops a privilege already
 // absent, so the pre-read decides GrantAlreadyRevoked and the echo confirms the
 // removal.
@@ -443,7 +492,7 @@ func (o securableOps) revoke(
 	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, change.workspace, level.securableType, change.fullName, "",
 		func(page []databricks.PrivilegeAssignment) (bool, error) {
 			seen = append(seen, page...)
-			matched, ok := change.matchHeld(seen)
+			matched, ok := change.matchHeldRow(seen)
 			// Only an id match is final; a name match may be superseded on a later page.
 			return ok && change.scimID != "" && matched.PrincipalID.String() == change.scimID && change.scimID != "0", nil
 		})
@@ -461,10 +510,27 @@ func (o securableOps) revoke(
 		return annos, fmt.Errorf("databricks-connector: failed to read privileges on %s %s: %w", level.noun, change.fullName, err)
 	}
 
-	// A missed row can be a partial read, and removing a privilege nobody holds is a no-op.
-	held, ok := change.matchHeld(seen)
+	// The whole row, because the removal has to carry back every privilege beside
+	// the one being retired, and the row holds them whether or not it holds that
+	// one. A row the read never returned is a securable the trust check already
+	// refused to write to.
+	held, ok := change.matchHeldRow(seen)
+	kept := keptOnRevoke(change.privilege, held)
+	keptName := held.Principal
+	if keptName == "" {
+		keptName = change.principalName
+	}
 	removal := databricks.PermissionsChange{Principal: change.principalName, Remove: []string{change.privilege}}
 	switch heldID := held.PrincipalID.String(); {
+	case len(kept) > 0 && keptName != "":
+		// PermissionsChange.validate rejects an add addressed by principal id, so
+		// keeping the other privileges means naming the principal the read
+		// answered with.
+		removal = databricks.PermissionsChange{Principal: keptName, Remove: []string{change.privilege}, Add: kept}
+	case len(kept) > 0:
+		return annos, status.Errorf(codes.FailedPrecondition,
+			"databricks-connector: revoking %s on %s %s would also remove %s, and the principal has no name to grant them back with",
+			change.privilege, level.noun, change.fullName, strings.Join(kept, ", "))
 	case ok && heldID != "" && heldID != "0":
 		removal = databricks.PermissionsChange{PrincipalID: held.PrincipalID, Remove: []string{change.privilege}}
 	case change.principalName == "":
@@ -480,6 +546,11 @@ func (o securableOps) revoke(
 	if _, stillHeld := change.matchHeld(result); stillHeld {
 		return annos, status.Errorf(codes.Internal,
 			"databricks-connector: revoking %s on %s %s was accepted but not applied", change.privilege, level.noun, change.fullName)
+	}
+	if missing := missingFromEcho(kept, change.scimID, keptName, result); len(missing) > 0 {
+		return annos, status.Errorf(codes.Internal,
+			"databricks-connector: revoking %s on %s %s also removed %s, which the request kept",
+			change.privilege, level.noun, change.fullName, strings.Join(missing, ", "))
 	}
 	if !ok {
 		annos.Update(&v2.GrantAlreadyRevoked{})

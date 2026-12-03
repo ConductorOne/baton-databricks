@@ -312,6 +312,20 @@ privilege back to this group after revocation.
 `MANAGE` and `ALL_PRIVILEGES` are not offered: Databricks rejects both at the
 metastore level.
 
+`ALL_PRIVILEGES` is a set selector, not a privilege. Databricks stores it as one
+token when it is granted, and expands it when it is revoked: a request that
+removes `ALL_PRIVILEGES` removes every privilege the set covers, whether or not
+the principal was ever granted the token. The connector keeps the rest. It reads
+the privileges the principal holds, then sends one request that removes
+`ALL_PRIVILEGES` and grants the others back, so a revoke retires only the
+entitlement ConductorOne asked to retire. Privileges outside the set, such as
+`MANAGE`, `READ_METADATA` and `EXTERNAL_USE_SCHEMA`, are untouched either way.
+
+The reverse case is not reconciled. While a principal holds `ALL_PRIVILEGES`, it
+has every privilege in the set. Revoking one of them removes its row, and
+ConductorOne stops showing the grant, but the access remains through
+`ALL_PRIVILEGES`. Revoke `ALL_PRIVILEGES` to remove it.
+
 A metastore lives on the account plane, but its privileges are read through a
 workspace attached to it. The connector picks that workspace itself: the first
 running one in scope where it can read every privilege, which it proves by
