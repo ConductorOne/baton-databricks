@@ -18,8 +18,8 @@ import (
 	"testing"
 
 	"github.com/conductorone/baton-databricks/pkg/databricks"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
+	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 )
 
 const (
@@ -112,7 +112,7 @@ func runRuleSetGrant(g *groupBuilder, ruleSets []databricks.RuleSet) error {
 			if slices.Contains(ruleSet.Principals, rbacConflictTestPrincipal) {
 				return fresh
 			}
-			fresh[i].Principals = append(ruleSet.Principals, rbacConflictTestPrincipal)
+			fresh[i].Principals = append(fresh[i].Principals, rbacConflictTestPrincipal)
 			return fresh
 		}
 		return append(fresh, databricks.RuleSet{Role: groupManagerEntitlement, Principals: []string{rbacConflictTestPrincipal}})
@@ -355,7 +355,7 @@ func TestWorkspacePlaneRuleSetGrantRetriesConflict(t *testing.T) {
 			if slices.Contains(ruleSet.Principals, rbacConflictTestPrincipal) {
 				return fresh
 			}
-			fresh[i].Principals = append(ruleSet.Principals, rbacConflictTestPrincipal)
+			fresh[i].Principals = append(fresh[i].Principals, rbacConflictTestPrincipal)
 			return fresh
 		}
 		return append(fresh, databricks.RuleSet{Role: groupManagerEntitlement, Principals: []string{rbacConflictTestPrincipal}})

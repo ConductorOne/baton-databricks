@@ -450,7 +450,7 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 			if slices.Contains(ruleSet.Principals, principalID) {
 				return fresh
 			}
-			fresh[i].Principals = append(ruleSet.Principals, principalID)
+			fresh[i].Principals = append(fresh[i].Principals, principalID)
 			return fresh
 		}
 		return append(fresh, databricks.RuleSet{Role: role, Principals: []string{principalID}})
