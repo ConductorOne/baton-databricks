@@ -210,6 +210,34 @@ func (c *Client) GetUser(
 	*v2.RateLimitDescription,
 	error,
 ) {
+	return c.getUser(ctx, c.Get, workspaceId, userId)
+}
+
+// GetUserNoCache is GetUser that bypasses the uhttp response cache. Reads that decide a
+// write use it, since a cached user can be up to the cache TTL old (same rationale as
+// GetGroupNoCache).
+func (c *Client) GetUserNoCache(
+	ctx context.Context,
+	workspaceId string,
+	userId string,
+) (
+	*User,
+	*v2.RateLimitDescription,
+	error,
+) {
+	return c.getUser(ctx, c.getNoCache, workspaceId, userId)
+}
+
+func (c *Client) getUser(
+	ctx context.Context,
+	get func(context.Context, *url.URL, interface{}, ...Vars) (*v2.RateLimitDescription, error),
+	workspaceId string,
+	userId string,
+) (
+	*User,
+	*v2.RateLimitDescription,
+	error,
+) {
 	var u *url.URL
 	if workspaceId == "" {
 		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), userId)
@@ -218,7 +246,7 @@ func (c *Client) GetUser(
 	}
 
 	var res *User
-	ratelimitData, err := c.Get(ctx, u, &res)
+	ratelimitData, err := get(ctx, u, &res)
 	if err != nil {
 		return nil, ratelimitData, err
 	}

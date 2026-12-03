@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -103,8 +104,21 @@ func fourConflicts() []string {
 // runRuleSetGrant drives the grant rule-set write the way the production groups.go Grant
 // closure does: the read-back re-ListRuleSets and checks principal membership.
 func runRuleSetGrant(g *groupBuilder, ruleSets []databricks.RuleSet) error {
-	return g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.ListRuleSets(context.Background(), "", GroupsType, "g-target")
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != groupManagerEntitlement {
+				continue
+			}
+			if slices.Contains(ruleSet.Principals, rbacConflictTestPrincipal) {
+				return fresh
+			}
+			fresh[i].Principals = append(ruleSet.Principals, rbacConflictTestPrincipal)
+			return fresh
+		}
+		return append(fresh, databricks.RuleSet{Role: groupManagerEntitlement, Principals: []string{rbacConflictTestPrincipal}})
+	}
+	return g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", ruleSets, rebase, func() (bool, error) {
+		fresh, _, err := g.client.ListRuleSetsNoCache(context.Background(), "", GroupsType, "g-target")
 		if err != nil {
 			return false, err
 		}
@@ -121,8 +135,25 @@ func runRuleSetGrant(g *groupBuilder, ruleSets []databricks.RuleSet) error {
 // closure does: already revoked when the principal is no longer in the role's rule set (a
 // rule set that is gone entirely is also already revoked).
 func runRuleSetRevoke(g *groupBuilder, ruleSets []databricks.RuleSet) error {
-	return g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", ruleSets, func() (bool, error) {
-		fresh, _, err := g.client.ListRuleSets(context.Background(), "", GroupsType, "g-target")
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != groupManagerEntitlement {
+				continue
+			}
+			if !slices.Contains(ruleSet.Principals, rbacConflictTestPrincipal) {
+				return fresh
+			}
+			if len(ruleSet.Principals) == 1 {
+				return slices.Delete(fresh, i, i+1)
+			}
+			pI := slices.Index(ruleSet.Principals, rbacConflictTestPrincipal)
+			fresh[i].Principals = slices.Delete(ruleSet.Principals, pI, pI+1)
+			return fresh
+		}
+		return fresh
+	}
+	return g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", ruleSets, rebase, func() (bool, error) {
+		fresh, _, err := g.client.ListRuleSetsNoCache(context.Background(), "", GroupsType, "g-target")
 		if err != nil {
 			return false, err
 		}
@@ -226,7 +257,7 @@ func TestRuleSetNonRBACConflict409NoRetry(t *testing.T) {
 func TestRuleSetGrantReadBackErrorFailsClosed(t *testing.T) {
 	b := newRBACConflictBuilder(t, fourConflicts(), []string{`[{"role":"` + groupManagerEntitlement + `","principals":["` + rbacConflictTestPrincipal + `"]}]`}, `[{"value":"account_admin"}]`, nil)
 
-	err := b.g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", testRuleSets(), func() (bool, error) {
+	err := b.g.updateRuleSetsResolvingConflict(context.Background(), "", "g-target", testRuleSets(), func(fresh []databricks.RuleSet) []databricks.RuleSet { return fresh }, func() (bool, error) {
 		return false, errors.New("read-back exploded")
 	})
 	if err == nil {
@@ -316,8 +347,21 @@ func TestWorkspacePlaneRuleSetGrantRetriesConflict(t *testing.T) {
 		}
 	})
 
-	err := g.updateRuleSetsResolvingConflict(context.Background(), "ws1", "g-target", testRuleSets(), func() (bool, error) {
-		fresh, _, err := g.client.ListRuleSets(context.Background(), "ws1", GroupsType, "g-target")
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != groupManagerEntitlement {
+				continue
+			}
+			if slices.Contains(ruleSet.Principals, rbacConflictTestPrincipal) {
+				return fresh
+			}
+			fresh[i].Principals = append(ruleSet.Principals, rbacConflictTestPrincipal)
+			return fresh
+		}
+		return append(fresh, databricks.RuleSet{Role: groupManagerEntitlement, Principals: []string{rbacConflictTestPrincipal}})
+	}
+	err := g.updateRuleSetsResolvingConflict(context.Background(), "ws1", "g-target", testRuleSets(), rebase, func() (bool, error) {
+		fresh, _, err := g.client.ListRuleSetsNoCache(context.Background(), "ws1", GroupsType, "g-target")
 		if err != nil {
 			return false, err
 		}
@@ -351,7 +395,7 @@ func TestRuleSetGrantCancelledCtxAbortsBackoff(t *testing.T) {
 		return false
 	})
 
-	err := b.g.updateRuleSetsResolvingConflict(ctx, "", "g-target", testRuleSets(), func() (bool, error) {
+	err := b.g.updateRuleSetsResolvingConflict(ctx, "", "g-target", testRuleSets(), func(fresh []databricks.RuleSet) []databricks.RuleSet { return fresh }, func() (bool, error) {
 		return false, nil
 	})
 	if err == nil {
@@ -467,5 +511,58 @@ func TestGroupRevokeRBACConflictReadBackAbsentSucceedsThroughBuilder(t *testing.
 	}
 	if writes != 4 {
 		t.Errorf("rule-set write calls = %d, want 4 (initial + 3 retries)", writes)
+	}
+}
+
+// TestRuleSetGrantRBACConflictRebasesOnFreshList pins the stale-etag convergence: the
+// caller's body came from its earlier cached ListRuleSets, so on the first marker 409 the
+// retry must carry the intended change re-applied to a freshly listed state (other
+// principals preserved), not the stale pre-write body.
+func TestRuleSetGrantRBACConflictRebasesOnFreshList(t *testing.T) {
+	var putBodies []string
+	ruleSetGets := 0
+	putQueue := []string{conflictBody(rbacConflictTestDetail), ""}
+	g := newGroupBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/accounts/acc-1/access-control/rule-sets":
+			ruleSetGets++
+			// fresh state: the role exists with ANOTHER principal only
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"grant_rules":[{"role":"` + groupManagerEntitlement + `","principals":["users/other"]}],"etag":"etag-1"}`))
+		case req.Method == http.MethodPut && req.URL.Path == "/api/2.0/preview/accounts/acc-1/access-control/rule-sets":
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Errorf("read PUT body: %v", err)
+			}
+			putBodies = append(putBodies, string(body))
+			resp := putQueue[0]
+			putQueue = putQueue[1:]
+			if resp == "" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(resp))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	if err := runRuleSetGrant(g, testRuleSets()); err != nil {
+		t.Fatalf("grant with a stale-etag RBAC conflict returned error: %v", err)
+	}
+	if ruleSetGets != 1 {
+		t.Errorf("rule-set GETs = %d, want 1 (the fresh re-list after the first conflict)", ruleSetGets)
+	}
+	if len(putBodies) != 2 {
+		t.Fatalf("rule-set PUTs = %d, want 2 (conflict + successful retry)", len(putBodies))
+	}
+	if strings.Contains(putBodies[0], "users/other") {
+		t.Errorf("first PUT body already carried the fresh-state principal: %s", putBodies[0])
+	}
+	if !strings.Contains(putBodies[1], "users/other") || !strings.Contains(putBodies[1], rbacConflictTestPrincipal) {
+		t.Errorf("retry PUT body %s lost the fresh-state principal or the intended one", putBodies[1])
 	}
 }

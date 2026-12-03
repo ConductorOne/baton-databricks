@@ -352,7 +352,7 @@ func (r *roleBuilder) Grant(ctx context.Context, principal *v2.Resource, entitle
 
 	switch principal.Id.ResourceType {
 	case userResourceType.Id:
-		u, _, err := r.client.GetUser(ctx, workspaceId, principal.Id.Resource)
+		u, _, err := r.client.GetUserNoCache(ctx, workspaceId, principal.Id.Resource)
 		if err != nil {
 			return nil, principalLookupError(err, "user", principal.Id.Resource, isWorkspaceRole, workspaceId)
 		}
@@ -440,7 +440,10 @@ func (r *roleBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations.
 
 	switch principal.Id.ResourceType {
 	case userResourceType.Id:
-		u, _, err := r.client.GetUser(ctx, workspaceId, principal.Id.Resource)
+		// The short-circuit read decides whether the write happens, so it must bypass the
+		// response cache: a cached pre-grant user would misreport a needed revoke as
+		// GrantAlreadyRevoked while the role stays.
+		u, _, err := r.client.GetUserNoCache(ctx, workspaceId, principal.Id.Resource)
 		if err != nil {
 			return nil, principalLookupError(err, "user", principal.Id.Resource, isWorkspaceRole, workspaceId)
 		}

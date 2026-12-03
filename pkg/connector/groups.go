@@ -440,7 +440,23 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 		})
 	}
 
-	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
+	// rebase re-applies this grant to a freshly listed rule-set state, so a stale-etag
+	// conflict retry converges instead of burning attempts on the pre-write body.
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != role {
+				continue
+			}
+			if slices.Contains(ruleSet.Principals, principalID) {
+				return fresh
+			}
+			fresh[i].Principals = append(ruleSet.Principals, principalID)
+			return fresh
+		}
+		return append(fresh, databricks.RuleSet{Role: role, Principals: []string{principalID}})
+	}
+
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, rebase, func() (bool, error) {
 		// the read-back decides the write's outcome, so it must bypass the response cache
 		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {
@@ -589,7 +605,27 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 		return nil, nil
 	}
 
-	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, func() (bool, error) {
+	// rebase re-applies this revoke to a freshly listed rule-set state, so a stale-etag
+	// conflict retry converges instead of burning attempts on the pre-write body.
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != role {
+				continue
+			}
+			if !slices.Contains(ruleSet.Principals, principalId) {
+				return fresh
+			}
+			if len(ruleSet.Principals) == 1 {
+				return slices.Delete(fresh, i, i+1)
+			}
+			pI := slices.Index(ruleSet.Principals, principalId)
+			fresh[i].Principals = slices.Delete(ruleSet.Principals, pI, pI+1)
+			return fresh
+		}
+		return fresh
+	}
+
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, rebase, func() (bool, error) {
 		// the read-back decides the write's outcome, so it must bypass the response cache
 		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 		if err != nil {

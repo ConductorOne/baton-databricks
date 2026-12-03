@@ -20,16 +20,20 @@ const rbacConflictDetailMarker = "Internal RBAC store resource conflict"
 //   - success → nil;
 //   - 409 Detail == databricks.AlreadyExists → the rule set already exists, so the write is
 //     reported as success with zero retries;
-//   - 409 Detail prefixed with rbacConflictDetailMarker → retried up to 3 times (1s/2s/4s
-//     backoff, at most 4 write calls total); if every retry still conflicts, alreadyApplied()
-//     decides the outcome — true reports success, false (or an error, fail closed) fails.
+//   - 409 Detail prefixed with rbacConflictDetailMarker → on the FIRST marker conflict the
+//     rule sets are re-listed fresh (ListRuleSetsNoCache, which also refreshes the client's
+//     etag) and rebase re-applies the caller's intended change onto that fresh state before
+//     the retries, because a body built from a cached pre-write list carries a stale etag no
+//     retry can converge; the write is then retried up to 3 times (1s/2s/4s backoff, at most
+//     4 write calls total); if every retry still conflicts, alreadyApplied() decides the
+//     outcome — true reports success, false (or an error, fail closed) fails.
 //   - any other error is returned untouched, never retried.
 //
 // alreadyApplied reads back the group's current rule sets (cache bypassed, so the read
 // decides the outcome on fresh state) and reports whether the intended change is already in
 // place, so a stale-conflict 409 is never masked as success unless the desired state is
 // really there.
-func (g *groupBuilder) updateRuleSetsResolvingConflict(ctx context.Context, workspaceId, groupId string, ruleSets []databricks.RuleSet, alreadyApplied func() (bool, error)) error {
+func (g *groupBuilder) updateRuleSetsResolvingConflict(ctx context.Context, workspaceId, groupId string, ruleSets []databricks.RuleSet, rebase func([]databricks.RuleSet) []databricks.RuleSet, alreadyApplied func() (bool, error)) error {
 	_, err := g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId, ruleSets)
 	if err == nil {
 		return nil
@@ -49,13 +53,24 @@ func (g *groupBuilder) updateRuleSetsResolvingConflict(ctx context.Context, work
 	}
 
 	backoff := time.Second
-	for range 3 {
+	for attempt := range 3 {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("databricks-connector: failed to update rule sets for group %s: %w", groupId, ctx.Err())
 		case <-time.After(backoff):
 		}
 		backoff *= 2
+
+		if attempt == 0 {
+			// The caller's body came from its earlier cached ListRuleSets, so it carries a
+			// stale etag no retry can converge: re-list fresh and re-apply the intended
+			// change to the current state before the first retry.
+			fresh, _, ferr := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId)
+			if ferr != nil {
+				return fmt.Errorf("databricks-connector: failed to re-list rule sets for group %s: %w", groupId, ferr)
+			}
+			ruleSets = rebase(fresh)
+		}
 
 		_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId, ruleSets)
 		if err == nil {

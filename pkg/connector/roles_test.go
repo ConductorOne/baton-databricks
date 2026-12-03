@@ -753,3 +753,57 @@ func TestUserRevokeNoGroupsUserStillSingleOpPatch(t *testing.T) {
 		t.Errorf("PATCH op = %s %s, want remove roles[value eq %q]", op.Op, op.Path, AccountAdminRole)
 	}
 }
+
+// TestUserGrantThenRevokeWithinCacheTTLRevokesForReal pins the cache-bypassed short-circuit
+// read: a grant followed by a revoke inside the uhttp cache TTL must revoke for real. The
+// revoke's short-circuit GET serves the post-grant user; a cached read would never reach the
+// wire and would misreport GrantAlreadyRevoked while the role stays.
+func TestUserGrantThenRevokeWithinCacheTTLRevokesForReal(t *testing.T) {
+	numericUser := testNumericUser(t)
+	userGets := 0
+	var revokePatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			userGets++
+			roles := "[]"
+			if userGets > 1 {
+				roles = `[{"value":"` + AccountAdminRole + `"}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":` + roles + `,"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			p := &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(p); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(p.Operations) == 1 && p.Operations[0].Op == "remove" {
+				revokePatch = p
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	if _, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, false)); err != nil {
+		t.Fatalf("Grant failed: %v", err)
+	}
+
+	annos, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke failed: %v", err)
+	}
+	if annos.Contains(&v2.GrantAlreadyRevoked{}) {
+		t.Error("Revoke misreported GrantAlreadyRevoked off a stale cached user read")
+	}
+	if userGets != 2 {
+		t.Errorf("user GETs = %d, want 2 (the revoke's short-circuit read must bypass the cache and reach the wire)", userGets)
+	}
+	if revokePatch == nil {
+		t.Fatal("expected a remove-roles PATCH for the revoke, got none — the role would stay")
+	}
+}
