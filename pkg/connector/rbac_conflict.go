@@ -25,7 +25,9 @@ const rbacConflictDetailMarker = "Internal RBAC store resource conflict"
 //     etag) and rebase re-applies the caller's intended change onto that fresh state before
 //     the retries, because a body built from a cached pre-write list carries a stale etag no
 //     retry can converge; the write is then retried up to 3 times (1s/2s/4s backoff, at most
-//     4 write calls total); if every retry still conflicts, alreadyApplied() decides the
+//     4 write calls total); a retry 409 Detail == databricks.AlreadyExists is also reported
+//     as success — a concurrent actor created the role's rule set, the same resolution the
+//     first-write case encodes; if every retry still conflicts, alreadyApplied() decides the
 //     outcome — true reports success, false (or an error, fail closed) fails.
 //   - any other error is returned untouched, never retried.
 //
@@ -82,7 +84,15 @@ func (g *groupBuilder) updateRuleSetsResolvingConflict(
 		if err == nil {
 			return nil
 		}
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || !strings.HasPrefix(apiErr.Detail, rbacConflictDetailMarker) {
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+			return fmt.Errorf("databricks-connector: failed to update rule sets for group %s: %w", groupId, err)
+		}
+		if apiErr.Detail == databricks.AlreadyExists {
+			// a concurrent actor created the role's rule set between the re-list and this
+			// retry write — the same resolution the first-write case encodes
+			return nil
+		}
+		if !strings.HasPrefix(apiErr.Detail, rbacConflictDetailMarker) {
 			return fmt.Errorf("databricks-connector: failed to update rule sets for group %s: %w", groupId, err)
 		}
 	}

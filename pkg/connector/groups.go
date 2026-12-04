@@ -389,8 +389,10 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 		return nil, nil
 	}
 
-	// If the entitlement is a role permission entitlement
-	ruleSets, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+	// If the entitlement is a role permission entitlement. The short-circuit read decides
+	// the write's outcome, so it must bypass the uhttp response cache: a cached pre-write
+	// list would pin the pre-grant state and misreport "already has the entitlement".
+	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
 		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
 	}
@@ -555,7 +557,11 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 		return nil, fmt.Errorf("databricks-connector: role is empty")
 	}
 
-	ruleSets, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+	// The short-circuit read decides the write's outcome, so it must bypass the uhttp
+	// response cache: a cached pre-write list would pin the pre-revoke state (the role's
+	// rule set without this principal) and misreport GrantAlreadyRevoked with no write —
+	// e.g. a revoke of a grant made seconds earlier, inside the cache TTL.
+	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
 		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
 	}

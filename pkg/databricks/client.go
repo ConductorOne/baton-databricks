@@ -254,17 +254,6 @@ func (c *Client) getUser(
 	return res, ratelimitData, nil
 }
 
-func (c *Client) UpdateUser(ctx context.Context, workspaceId string, user *User) (*v2.RateLimitDescription, error) {
-	var u *url.URL
-	if workspaceId == "" {
-		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), user.ID)
-	} else {
-		u = c.workspaceUrl(workspaceId).JoinPath(usersEndpoint, user.ID)
-	}
-
-	return c.Put(ctx, u, user, nil)
-}
-
 // SetUserActive sets the account-level user's active flag with a SCIM PATCH that
 // targets only the active attribute, so roles, entitlements, group memberships and
 // workspace assignments are untouched. The replace is idempotent: setting the state

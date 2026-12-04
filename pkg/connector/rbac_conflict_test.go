@@ -566,3 +566,73 @@ func TestRuleSetGrantRBACConflictRebasesOnFreshList(t *testing.T) {
 		t.Errorf("retry PUT body %s lost the fresh-state principal or the intended one", putBodies[1])
 	}
 }
+
+// TestGroupGrantThenRevokeWithinCacheTTLRevokesForReal pins the cache-bypassed pre-write
+// short-circuit reads on the group rule-set paths: a grant followed by a revoke inside the
+// uhttp cache TTL must revoke for real. The revoke's short-circuit rule-sets GET serves the
+// post-grant state; a cached read would return the pre-grant body (the role's rule set
+// without this principal) and misreport success with no write while the granted access stays.
+func TestGroupGrantThenRevokeWithinCacheTTLRevokesForReal(t *testing.T) {
+	ruleSetGets := 0
+	writes := 0
+
+	g := newGroupBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users":
+			// principal prep (FindUsername → ListUsers with a filter)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Resources":[{"id":"1001","userName":"alice@example.com"}],"totalResults":1}`))
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/accounts/acc-1/access-control/rule-sets":
+			ruleSetGets++
+			rules := "[]" // pre-grant: no rule set for the role
+			if ruleSetGets > 1 {
+				rules = `[{"role":"` + groupManagerEntitlement + `","principals":["` + rbacConflictTestPrincipal + `"]}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"grant_rules":` + rules + `,"etag":"etag-1"}`))
+		case req.Method == http.MethodPut && req.URL.Path == "/api/2.0/preview/accounts/acc-1/access-control/rule-sets":
+			writes++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	targetGroup := testTargetGroupResource(t, "g-target")
+	entitlement := ent.NewAssignmentEntitlement(targetGroup, groupManagerEntitlement)
+
+	if _, err := g.Grant(context.Background(), testNumericUser(t), entitlement); err != nil {
+		t.Fatalf("Grant failed: %v", err)
+	}
+
+	annos, err := g.Revoke(context.Background(), &v2.Grant{Principal: testNumericUser(t), Entitlement: entitlement})
+	if err != nil {
+		t.Fatalf("Revoke failed: %v", err)
+	}
+	if annos.Contains(&v2.GrantAlreadyRevoked{}) {
+		t.Error("Revoke misreported GrantAlreadyRevoked off a stale cached rule-sets read")
+	}
+	if ruleSetGets != 2 {
+		t.Errorf("rule-set GETs = %d, want 2 (the revoke's short-circuit read must bypass the cache and reach the wire)", ruleSetGets)
+	}
+	if writes != 2 {
+		t.Errorf("rule-set write calls = %d, want 2 (grant add + revoke remove)", writes)
+	}
+}
+
+// TestRuleSetGrantAlreadyExistsOnRetryInstantSuccess pins the retry-loop AlreadyExists
+// resolution: a 409 Detail == AlreadyExists on a RETRY write (a concurrent actor created the
+// role's rule set between the re-list and the retry) is success, exactly like the first
+// write — not a hard error.
+func TestRuleSetGrantAlreadyExistsOnRetryInstantSuccess(t *testing.T) {
+	b := newRBACConflictBuilder(t, []string{conflictBody(rbacConflictTestDetail), conflictBody(databricks.AlreadyExists)}, []string{"[]"}, `[{"value":"account_admin"}]`, nil)
+
+	if err := runRuleSetGrant(b.g, testRuleSets()); err != nil {
+		t.Fatalf("Grant with an AlreadyExists 409 on the first retry returned error: %v", err)
+	}
+	if b.writes != 2 {
+		t.Errorf("rule-set write calls = %d, want 2 (initial + one retry, resolved as success)", b.writes)
+	}
+}
