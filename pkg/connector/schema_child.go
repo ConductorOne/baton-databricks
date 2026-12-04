@@ -117,7 +117,7 @@ func listSchemaChildren(
 
 // childListRemedy is what a refusal to sync a schema whose table or volume
 // listing is partial tells the operator to fix.
-const childListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
+const childListRemedy = "the metastore owner must be this service principal's application ID; a group the service principal belongs to does not match"
 
 // pushSchemaChildRoute records a workspace that can list every table or volume of the
 // schema. Pushing nothing empties the listing, so it is reserved for a parent every
@@ -145,6 +145,18 @@ func pushSchemaChildRoute(
 	}
 
 	owner := routes[0].MetastoreOwner
+	// Databricks answers a partial table or volume list with 200, so a caller that does
+	// not own the metastore cannot tell a short list from a complete one, and emitting it
+	// would revoke the children ConductorOne cannot see. The catalog List refuses the same
+	// caller earlier in a full sync, and schemaBuilder.pushRoute repeats the check before
+	// a schema is emitted; this repeats it once more so no other call path into this
+	// builder can emit a partial list.
+	if !ownsPrincipal(clientID, owner) {
+		return status.Errorf(codes.PermissionDenied,
+			"databricks-connector: cannot list every %s of schema %s.%s in metastore %s; %s",
+			noun, catalogName, schemaName, metastoreID, childListRemedy)
+	}
+
 	usable, err := workspacesFromRoutes(routes)
 	if err != nil {
 		return err
