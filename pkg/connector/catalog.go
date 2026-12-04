@@ -15,7 +15,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
 	"github.com/conductorone/baton-sdk/pkg/session"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -125,6 +124,18 @@ var catalogLevel = securableLevel{
 }
 
 var errCatalogGone = errors.New("catalog no longer exists")
+
+// catalogTrustRead404 classifies what a trust read of a catalog left behind, for
+// the schema listing check: its caller reads a catalog's permissions and needs
+// the catalog sentinel, and nothing above it classifies.
+func catalogTrustRead404(trust securableTrust, err error) error {
+	classified := trustReadError(catalogLevel, trust.fullName, trust.workspace, err)
+	if errors.Is(classified, errSecurableGone) {
+		return errCatalogGone
+	}
+
+	return classified
+}
 
 type catalogBuilder struct {
 	securableOps
@@ -271,30 +282,11 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 			continue
 		}
 
-		// A partial privilege list is indistinguishable from an empty one, and
-		// leaving the catalog out is not the safe half: ConductorOne deletes every
-		// resource a sync stops emitting, so the catalog, its grants, and its
-		// schemas, tables and volumes all go. The sync stops instead and keeps them.
-		trustworthy, err := catalogGrantsAreTrustworthy(ctx, b.client, securableTrust{
-			ownPrincipal:   b.clientID,
-			owner:          catalog.Owner,
-			metastoreOwner: route.MetastoreOwner,
-			fullName:       catalog.Name,
-			workspace:      route.Workspace,
-			workspaceID:    route.WorkspaceID,
-		}, &annos)
-		if err != nil {
-			if errors.Is(err, errCatalogGone) {
-				continue
-			}
-			return nil, &rs.SyncOpResults{Annotations: annos}, err
-		}
-		if !trustworthy {
-			return nil, &rs.SyncOpResults{Annotations: annos}, status.Errorf(codes.PermissionDenied,
-				"databricks-connector: cannot read every privilege on catalog %s through workspace %s; %s",
-				catalog.Name, route.Workspace, catalogTrustRemedy)
-		}
-
+		// No per-catalog trust check runs here: the refusal above returns unless
+		// the caller is the metastore owner, and every route carries that same
+		// owner, so the check could only pass. Grants and provisioning still run
+		// it, because they address one catalog through a route this list did not
+		// build.
 		built, err := catalogResource(&catalog, metastoreID, parentResourceID, route)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf(
@@ -460,23 +452,6 @@ func catalogListingError(metastoreID, workspace string, err error) error {
 		metastoreID, workspace, err)
 }
 
-func (b *catalogBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(catalogPrivileges)+1)
-	for _, privilege := range catalogPrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a catalog in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a catalog in Databricks"),
-	))
-
-	return rv, nil, nil
-}
-
 func (b *catalogBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	return nil, nil, nil
 }
@@ -504,13 +479,9 @@ func catalogGrantsAreTrustworthy(
 		}
 	}
 
-	manages, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, trust.fullName,
-		managePrivilege, []string{errorCodeCatalogGone}, annos)
-	if errors.Is(err, errSecurableGone) {
-		return false, errCatalogGone
-	}
-
-	return manages, err
+	// The 404 goes up carrying errTrustRead404: ensureGrantsAreTrustworthy is the
+	// only caller and it classifies, so classifying here would wrap it twice.
+	return holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, managePrivilege, annos)
 }
 
 func catalogAdminWorkspaceID(owner string) (string, bool) {

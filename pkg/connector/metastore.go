@@ -13,7 +13,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/session"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
@@ -156,23 +155,6 @@ func (m *metastoreBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("databricks-connector: failed to store metastore routes: %w", err)
 	}
 	return rv, &rs.SyncOpResults{Annotations: annos}, nil
-}
-
-func (m *metastoreBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(metastorePrivileges)+1)
-	for _, privilege := range metastorePrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a metastore in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a metastore in Databricks"),
-	))
-
-	return rv, nil, nil
 }
 
 func (m *metastoreBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {

@@ -15,7 +15,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -359,13 +358,12 @@ func schemaListingIsComplete(
 		}
 	}
 
-	complete, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, trust.fullName,
-		schemaListingPrivileges, []string{errorCodeCatalogGone}, annos)
-	if errors.Is(err, errSecurableGone) {
-		return false, errCatalogGone
+	complete, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, schemaListingPrivileges, annos)
+	if err != nil {
+		return false, catalogTrustRead404(trust, err)
 	}
 
-	return complete, err
+	return complete, nil
 }
 
 // schemaGrantsAreTrustworthy is true for an owner of the schema, catalog, or
@@ -392,24 +390,7 @@ func schemaGrantsAreTrustworthy(
 	}
 
 	// One effective read reports MANAGE on the schema and on the catalog above it.
-	return holdsEffectivePrivilegeOn(ctx, client, trust, databricks.SecurableSchema, trust.fullName, managePrivilege, annos)
-}
-
-func (b *schemaBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(schemaPrivileges)+1)
-	for _, privilege := range schemaPrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a schema in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a schema in Databricks"),
-	))
-
-	return rv, nil, nil
+	return holdsEffectivePrivilegeOn(ctx, client, trust, databricks.SecurableSchema, managePrivilege, annos)
 }
 
 func (b *schemaBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {

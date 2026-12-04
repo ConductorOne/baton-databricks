@@ -490,20 +490,15 @@ var managePrivilege = []string{privilegeManage}
 // exists. Only a level that names its gone codes can raise it.
 var errSecurableGone = errors.New("securable no longer exists")
 
-// holdsPrivilegeOn reports whether the connector holds one of wanted. A refusal leaves it unproven. The read is not cached.
-//
-// goneCodes are the error_code values that prove the securable is gone. A level
-// that names them can tell an absence from a routing miss, so a 404 carrying one
-// reports errSecurableGone and any other 404 refuses the read instead of passing
-// as unproven. A level that names none keeps every 404 unproven, because it has
-// no way to tell the two apart.
+// holdsPrivilegeOn reports whether the connector holds one of wanted. A refusal
+// leaves it unproven, and a 404 is left to the level, which owns the gone codes.
+// The read is not cached.
 func holdsPrivilegeOn(
 	ctx context.Context,
 	client *databricks.Client,
 	trust securableTrust,
-	securableType, fullName string,
+	securableType string,
 	wanted []string,
-	goneCodes []string,
 	annos *annotations.Annotations,
 ) (bool, error) {
 	if trust.ownPrincipal == "" || trust.workspace == "" {
@@ -511,7 +506,7 @@ func holdsPrivilegeOn(
 	}
 
 	var holds bool
-	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, securableType, fullName, trust.ownPrincipal,
+	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
 		func(page []databricks.PrivilegeAssignment) (bool, error) {
 			for _, assignment := range page {
 				for _, privilege := range assignment.Privileges {
@@ -527,19 +522,15 @@ func holdsPrivilegeOn(
 		})
 	noteRateLimit(annos, rateLimit)
 	if err != nil {
-		if databricks.IsSecurableGone(err, goneCodes...) {
-			return false, errSecurableGone
-		}
-		if len(goneCodes) > 0 && apiStatus(err) == http.StatusNotFound {
-			return false, refuseUnreadable(fmt.Sprintf(
-				"databricks-connector: failed to read the connector's own privileges on %s %s", securableType, fullName), err)
+		if apiStatus(err) == http.StatusNotFound {
+			return false, fmt.Errorf("%w: %w", errTrustRead404, err)
 		}
 		if !deniesTrust(err) {
-			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on %s %s: %w", securableType, fullName, err)
+			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on %s %s: %w", securableType, trust.fullName, err)
 		}
 		ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own privileges on the securable cannot be read, so they stay unproven",
 			zap.String("securable_type", securableType),
-			zap.String("securable", fullName),
+			zap.String("securable", trust.fullName),
 			zap.Error(err))
 
 		return false, nil
@@ -560,7 +551,7 @@ func holdsEffectivePrivilegeOn(
 	ctx context.Context,
 	client *databricks.Client,
 	trust securableTrust,
-	securableType, fullName string,
+	securableType string,
 	wanted []string,
 	annos *annotations.Annotations,
 ) (bool, error) {
@@ -569,7 +560,7 @@ func holdsEffectivePrivilegeOn(
 	}
 
 	var holds bool
-	rateLimit, err := client.ForEachUncachedEffectivePermissionsPage(ctx, trust.workspace, securableType, fullName, trust.ownPrincipal,
+	rateLimit, err := client.ForEachUncachedEffectivePermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
 		func(page []databricks.EffectivePrivilegeAssignment) (bool, error) {
 			// The walk stops on the first page that holds one, so this never
 			// overwrites a hit with a later miss.
@@ -586,12 +577,12 @@ func holdsEffectivePrivilegeOn(
 		}
 		if !deniesTrust(err) {
 			return false, fmt.Errorf(
-				"databricks-connector: failed to read the connector's own effective privileges on %s %s: %w", securableType, fullName, err)
+				"databricks-connector: failed to read the connector's own effective privileges on %s %s: %w", securableType, trust.fullName, err)
 		}
 		ctxzap.Extract(ctx).Debug(
 			"databricks-connector: the connector's own effective privileges on the securable cannot be read, so they stay unproven",
 			zap.String("securable_type", securableType),
-			zap.String("securable", fullName),
+			zap.String("securable", trust.fullName),
 			zap.Error(err))
 
 		return false, nil

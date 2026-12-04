@@ -11,6 +11,7 @@ import (
 	"github.com/conductorone/baton-databricks/pkg/databricks"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
+	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -158,6 +159,27 @@ func trustReadError(level securableLevel, fullName, workspace string, err error)
 	return refuseUnreadable(fmt.Sprintf(
 		"databricks-connector: cannot read whether every privilege on %s %s is visible through workspace %s",
 		level.noun, fullName, workspace), err)
+}
+
+// StaticEntitlements is one permission entitlement per privilege the level
+// grants, plus ownership. The list reads the same at every level, so the
+// embedded securableOps carries it and the privileges and the noun come from
+// the level rather than from a copy per builder.
+func (o securableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
+	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
+	rv := make([]*v2.Entitlement, 0, len(o.level.privileges)+1)
+	for _, privilege := range o.level.privileges {
+		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
+			grantable,
+			ent.WithDescription(fmt.Sprintf("%s privilege on a %s in Databricks", privilege, o.level.noun)),
+		))
+	}
+
+	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
+		ent.WithDescription(fmt.Sprintf("Owns a %s in Databricks", o.level.noun)),
+	))
+
+	return rv, nil, nil
 }
 
 // syncGrants emits the privileges held on one securable, plus its owner.
