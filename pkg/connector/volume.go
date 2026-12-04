@@ -21,8 +21,8 @@ var _ connectorbuilder.StaticEntitlementSyncerV2 = (*volumeBuilder)(nil)
 const (
 	securableTypeVolume = "VOLUME"
 
-	// errorCodeGenericGone is Databricks' generic 404 code, which a missing
-	// volume and a workspace that cannot serve one both answer with.
+	// errorCodeGenericGone is not proof on its own, so volumeLevel lists it as
+	// ambiguous and confirms it before believing it.
 	errorCodeGenericGone = "RESOURCE_DOES_NOT_EXIST"
 
 	profileKeyVolumeName = "volume_name"
@@ -56,8 +56,7 @@ var volumeLevel = securableLevel{
 	trustRemedy:     volumeTrustRemedy,
 	permissionsName: volumePermissionsName,
 	trusts:          volumeGrantsAreTrustworthy,
-	// None of these codes is proof on its own: a workspace that cannot serve the catalog
-	// answers with all three, so every one is confirmed before it is believed.
+	// None of these codes is taken as proof on its own; confirmGone settles each.
 	ambiguousGoneCodes: []string{errorCodeGenericGone, errorCodeSchemaGone, errorCodeCatalogGone},
 	confirmGone:        volumeIsGone,
 }

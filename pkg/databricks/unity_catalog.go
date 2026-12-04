@@ -53,9 +53,6 @@ const (
 	// The permissions endpoint rejects any max_results from 1 to 149 with a 400.
 	// Zero selects the paginated response that replaces the unpaginated form.
 	permissionsMaxResults uint = 0
-
-	// The tables endpoint rejects a max_results above this ceiling.
-	unityCatalogTablesMaxResults uint = 50
 )
 
 // ListMetastores (GET /api/2.0/accounts/{account_id}/metastores). Not paginated.
@@ -306,8 +303,7 @@ func (c *Client) GetSchema(
 }
 
 // ListTables (GET /api/2.1/unity-catalog/tables?catalog_name=&schema_name=) pages
-// the tables, views and materialized views in a schema. schema_name is mandatory,
-// and a max_results above the endpoint's ceiling of 50 is clamped rather than sent.
+// the tables, views and materialized views in a schema.
 func (c *Client) ListTables(
 	ctx context.Context,
 	workspaceId, catalogName, schemaName, pageToken string,
@@ -318,10 +314,6 @@ func (c *Client) ListTables(
 	*v2.RateLimitDescription,
 	error,
 ) {
-	if maxResults > unityCatalogTablesMaxResults {
-		maxResults = unityCatalogTablesMaxResults
-	}
-
 	var res tablesResponse
 
 	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogTablesEndpoint)

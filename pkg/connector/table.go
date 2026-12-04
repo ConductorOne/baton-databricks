@@ -68,9 +68,9 @@ var tablePrivileges = []string{
 	"UPDATE",
 }
 
-// viewPrivileges matches the privileges reference, ALL_PRIVILEGES included. The
-// REST grants API still answers an added ALL_PRIVILEGES on a view with a 400, so
-// Grant rejects that write while Grants still reports one SQL already granted.
+// viewPrivileges matches the privileges reference, ALL_PRIVILEGES included.
+// Grant rejects ALL_PRIVILEGES on a view and Grants still reports one already
+// held. The measurement behind that split is in docs/docs-info.md.
 var viewPrivileges = []string{
 	privilegeAllPrivileges,
 	"APPLY_TAG",
@@ -79,8 +79,8 @@ var viewPrivileges = []string{
 	"SELECT",
 }
 
-// A materialized view accepts ALL_PRIVILEGES, and a permissions read answers
-// with only it, not the SELECT and REFRESH it implies.
+// A materialized view adds REFRESH to the view set. The measurement is in
+// docs/docs-info.md.
 var materializedViewPrivileges = append(slices.Clone(viewPrivileges), privilegeRefresh)
 
 // A streaming table takes SELECT and REFRESH. MODIFY is reported when a

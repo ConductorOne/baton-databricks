@@ -253,11 +253,7 @@ A service principal that is not the metastore owner fails the sync at catalog li
 
 Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.
 
-The connector still checks each level on its own, so the message you get names the level that failed. Syncing a schema's tables and volumes takes two rights on them, and they are different rights. Listing them needs ownership of the metastore, the catalog or the schema, direct Admin when the workspace admins group owns the catalog, or **ALL PRIVILEGES** on the catalog; **USE SCHEMA** is not enough. Reading their privileges needs ownership, that same Admin standing, or **MANAGE** on the object, on its schema or on its catalog.
-
-Neither privilege covers the other: Databricks leaves **MANAGE** out of **ALL PRIVILEGES**. A service principal granted only **ALL PRIVILEGES** on the catalog lists the tables and volumes and then fails with `cannot read every privilege on table <name> through workspace <workspace>`, and one granted only **MANAGE** fails on the listing before that. Grant it both, or own the metastore, which satisfies all of it.
-
-Granting or revoking a table or volume privilege takes the same standing as reading their privileges. That one is wider than the sync: catalog ownership, **MANAGE** and direct Admin each authorize a write on an object this service principal could not have synced.
+Granting or revoking a table or volume privilege is a separate, wider check, because a write addresses one object through a route the listing did not build. It takes ownership of the metastore, the catalog, the schema or the object itself, **MANAGE** on the object, on its schema or on its catalog, or direct **Admin** of the workspace whose admins group owns the catalog. Catalog ownership, **MANAGE** and that Admin standing each authorize a write on an object this service principal could not have synced. **ALL PRIVILEGES** is not one of them: Databricks leaves **MANAGE** out of it, so without **MANAGE** or ownership the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
 

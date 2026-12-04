@@ -116,10 +116,8 @@ func listSchemaChildren(
 }
 
 // childListRemedy is what a refusal to sync a schema whose table or volume
-// listing is partial tells the operator to fix. USE_SCHEMA lists every schema
-// and does not list every table or volume.
-const childListRemedy = "the connector's service principal must own the metastore, the catalog or the schema, " +
-	"or hold ALL_PRIVILEGES on the catalog"
+// listing is partial tells the operator to fix.
+const childListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
 
 // pushSchemaChildRoute records a workspace that can list every table or volume of the
 // schema. Pushing nothing empties the listing, so it is reserved for a parent every
@@ -153,7 +151,7 @@ func pushSchemaChildRoute(
 	}
 
 	fullName := catalogName + schemaNameSeparator + schemaName
-	var sawCatalog, sawGone, provenGone, sawForeign bool
+	var sawCatalog, sawGone, sawForeign bool
 	var lastDeny error
 	for i := range usable {
 		workspace := usable[i]
@@ -183,9 +181,6 @@ func pushSchemaChildRoute(
 			continue
 		}
 		sawCatalog = true
-		// The reads run in order, so a workspace serving the catalog now supersedes a
-		// gone answer an earlier one gave.
-		provenGone = false
 
 		route := schemaChildRoute{
 			Workspace:      workspace.DeploymentName,
@@ -194,27 +189,6 @@ func pushSchemaChildRoute(
 			MetastoreOwner: owner,
 			CatalogOwner:   catalog.Owner,
 		}
-		trust := securableTrust{
-			ownPrincipal:   clientID,
-			metastoreOwner: owner,
-			parentOwner:    catalog.Owner,
-			fullName:       catalogName,
-			workspace:      route.Workspace,
-			workspaceID:    route.WorkspaceID,
-		}
-		schemasComplete, err := schemaListingIsComplete(ctx, client, trust, annos)
-		if err != nil {
-			// A workspace the catalog is not bound to refuses with 403, which
-			// deniesTrust takes above, so this read names it missing only when it is.
-			if errors.Is(err, errCatalogGone) {
-				provenGone = true
-
-				continue
-			}
-
-			return err
-		}
-
 		schema, err := schemaThrough(ctx, client, route.Workspace, catalogName, schemaName, annos)
 		// A schema named as missing is read like one absent from the listing:
 		// proof of deletion only for a caller that sees the whole catalog.
@@ -233,33 +207,13 @@ func pushSchemaChildRoute(
 
 			return err
 		}
-		if schemasComplete && schema == nil {
+		if schema == nil {
 			ctxzap.Extract(ctx).Debug("databricks-connector: the schema is no longer there; listing none of its children",
 				zap.String("resource_type", resourceType.Id),
 				zap.String("schema", fullName),
 				zap.String("workspace", route.Workspace))
 
 			return nil
-		}
-		// Owning the schema is enough to list its children. Anything else a
-		// partial list hides cannot be told from a schema that is gone.
-		if schema == nil || (!schemasComplete && !ownsPrincipal(clientID, schema.Owner)) {
-			continue
-		}
-
-		trust.schemaOwner = schema.Owner
-		childrenComplete, err := childListingIsComplete(ctx, client, trust, annos)
-		if err != nil {
-			if errors.Is(err, errCatalogGone) {
-				provenGone = true
-
-				continue
-			}
-
-			return err
-		}
-		if !childrenComplete {
-			continue
 		}
 		route.SchemaOwner = schema.Owner
 
@@ -269,11 +223,6 @@ func pushSchemaChildRoute(
 		}
 		bag.Push(pagination.PageState{ResourceTypeID: resourceType.Id, ResourceID: string(encoded)})
 
-		return nil
-	}
-	// A catalog proved gone holds no tables or volumes, and the catalog syncer
-	// drops the parent in the same sync. A refusal anywhere leaves the picture mixed.
-	if provenGone && lastDeny == nil {
 		return nil
 	}
 	if !sawCatalog {
@@ -291,37 +240,6 @@ func pushSchemaChildRoute(
 
 	return status.Errorf(codes.PermissionDenied,
 		"databricks-connector: cannot list every %s in schema %s; %s", noun, fullName, childListRemedy)
-}
-
-// childListingIsComplete is true when ListTables or ListVolumes returns every
-// child of the schema. USE_SCHEMA makes the schema list complete and does not
-// make this one complete. ALL_PRIVILEGES is the only privilege that covers both.
-func childListingIsComplete(
-	ctx context.Context,
-	client *databricks.Client,
-	trust securableTrust,
-	annos *annotations.Annotations,
-) (bool, error) {
-	if ownsPrincipal(trust.ownPrincipal, trust.metastoreOwner) ||
-		ownsPrincipal(trust.ownPrincipal, trust.parentOwner) ||
-		ownsPrincipal(trust.ownPrincipal, trust.schemaOwner) {
-		return true, nil
-	}
-
-	if ownerWorkspaceID, ok := catalogAdminWorkspaceID(trust.parentOwner); ok {
-		admin, err := isWorkspaceAdmin(ctx, client, trust.ownPrincipal, ownerWorkspaceID, annos)
-		if err != nil || admin {
-			return admin, err
-		}
-	}
-
-	complete, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, trust.fullName,
-		[]string{privilegeAllPrivileges}, []string{errorCodeCatalogGone}, annos)
-	if errors.Is(err, errSecurableGone) {
-		return false, errCatalogGone
-	}
-
-	return complete, err
 }
 
 // schemaChildListingError reads a workspace that refuses the listing as unknown,
