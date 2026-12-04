@@ -15,7 +15,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -30,13 +29,12 @@ var _ connectorbuilder.StaticEntitlementSyncerV2 = (*schemaBuilder)(nil)
 const (
 	securableTypeSchema = "SCHEMA"
 
-	// informationSchema is the read-only schema Databricks puts in every catalog.
-	// Its privileges are not grantable, so it is left out of the sync.
+	// informationSchema is left out of the sync, because nothing on it can be
+	// granted or revoked. The measurement is in docs/docs-info.md.
 	informationSchema = "information_schema"
 
 	// schemaNameSeparator joins the catalog and the schema into the dotted full
-	// name the permissions endpoint addresses a schema by. Databricks rejects a
-	// name holding a period, so splitting on it is unambiguous.
+	// name the permissions endpoint addresses a schema by.
 	schemaNameSeparator = "."
 
 	profileKeySchemaName = "schema_name"
@@ -51,8 +49,7 @@ const (
 	schemaTrustRemedy = "the connector's service principal must own the metastore, the parent catalog or the schema, hold MANAGE on the schema or " +
 		"on the parent catalog, or be assigned Admin directly on the workspace whose admins group owns the parent catalog"
 
-	schemaListRemedy = "the connector's service principal must own the metastore or the catalog, hold USE_SCHEMA or ALL_PRIVILEGES on the catalog, " +
-		"or be assigned Admin directly on the workspace whose admins group owns the catalog"
+	schemaListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
 
 	errorCodeSchemaGone = "SCHEMA_DOES_NOT_EXIST"
 )
@@ -63,12 +60,6 @@ var schemaPrivileges = slices.DeleteFunc(slices.Clone(catalogPrivileges), func(p
 	return slices.Contains([]string{"BROWSE", "CREATE_SCHEMA", "USE_CATALOG"}, privilege)
 })
 
-// schemaListingPrivileges is what the connector accepts on the catalog as proof
-// that its schema listing is complete. MANAGE is deliberately not one of them,
-// and neither of these proves a privilege read complete. The measurement behind
-// both is in docs/docs-info.md.
-var schemaListingPrivileges = []string{"USE_SCHEMA", "ALL_PRIVILEGES"}
-
 var schemaLevel = securableLevel{
 	securableType:   databricks.SecurableSchema,
 	noun:            "schema",
@@ -77,19 +68,18 @@ var schemaLevel = securableLevel{
 	trustRemedy:     schemaTrustRemedy,
 	permissionsName: schemaPermissionsName,
 	trusts:          schemaGrantsAreTrustworthy,
-	// A permissions read names the leaf; the GET and the listings name the parent.
-	goneErrorCodes: []string{errorCodeSchemaGone, errorCodeCatalogGone},
+	goneErrorCodes:  []string{errorCodeSchemaGone, errorCodeCatalogGone},
 }
 
 type schemaBuilder struct {
-	securableOps
+	staticSecurableOps
 	workspaces map[string]struct{}
 }
 
 func newSchemaBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *schemaBuilder {
 	return &schemaBuilder{
-		securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: schemaLevel},
-		workspaces:   workspaces,
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: schemaLevel}},
+		workspaces:         workspaces,
 	}
 }
 
@@ -166,10 +156,9 @@ func schemaResource(
 	)
 }
 
-// schemaRoute is the workspace a catalog's schemas are listed through, carried
-// in the page token so later pages neither re-resolve it nor prove the listing
-// complete again. It is the catalog's route plus the catalog's owner, which a
-// schema's trust check needs and a catalog's does not.
+// schemaRoute is the workspace a catalog's schemas are listed through, carried in the
+// page token so later pages neither re-resolve it nor re-prove the listing. It adds
+// the catalog's owner, which a schema's trust check needs and a catalog's does not.
 type schemaRoute struct {
 	catalogRoute
 	CatalogOwner string `json:"c"`
@@ -180,8 +169,8 @@ func schemaRouteOn(route catalogRoute, catalog *databricks.Catalog) schemaRoute 
 }
 
 // List pages a catalog's schemas through a workspace that can see every schema.
-// Databricks answers a caller without catalog-wide visibility with a short list
-// at 200, so a listing that cannot be proved complete stops the sync.
+// It runs only under a catalog the catalog List emitted, which it does only for
+// a caller that owns the metastore.
 func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	ctx = context.WithValue(ctx, syncSessionKey{}, attr.Session)
 	if parentResourceID.GetResourceType() != catalogResourceType.Id {
@@ -250,11 +239,9 @@ func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 	return rv, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextToken}, nil
 }
 
-// pushRoute records the first workspace of the catalog's own route list that
-// both lists the catalog and can read every schema, and refuses when none can:
-// returning no schemas would make C1 delete them. The list is the one the
-// catalog was emitted from, so this cannot end up routing through a workspace
-// set the catalog syncer did not use.
+// pushRoute records the first workspace of the catalog's own route list that both
+// lists the catalog and can read every schema, and refuses when none can: returning
+// no schemas would make C1 delete them.
 func (b *schemaBuilder) pushRoute(
 	ctx context.Context,
 	metastoreID, catalogName string,
@@ -278,31 +265,19 @@ func (b *schemaBuilder) pushRoute(
 		return err
 	}
 
-	accept := func(ctx context.Context, workspace databricks.Workspace, catalog *databricks.Catalog) (bool, error) {
-		return schemaListingIsComplete(ctx, b.client, securableTrust{
-			ownPrincipal:   b.clientID,
-			metastoreOwner: owner,
-			parentOwner:    catalog.Owner,
-			fullName:       catalogName,
-			workspace:      workspace.DeploymentName,
-			workspaceID:    strconv.Itoa(workspace.ID),
-		}, annos)
-	}
-
-	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, accept, annos)
+	// The first workspace serving the catalog answers for it: the catalog List
+	// refuses a caller that does not own the metastore before any catalog is
+	// emitted, and every route carries that same owner, so there is nothing left
+	// for an acceptance check to decide here.
+	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, nil, annos)
 	if err != nil {
-		switch {
 		// A catalog proved gone holds no schemas, and the catalog syncer drops the
 		// parent in the same sync.
-		case errors.Is(err, errCatalogGone):
+		if errors.Is(err, errCatalogGone) {
 			return nil
-		case errors.Is(err, errCatalogNotAccepted):
-			return status.Errorf(codes.PermissionDenied,
-				"databricks-connector: cannot list every schema in catalog %s; %s",
-				catalogName, schemaListRemedy)
-		default:
-			return err
 		}
+
+		return err
 	}
 
 	encoded, err := json.Marshal(schemaRouteOn(catalogRoute{
@@ -372,38 +347,6 @@ func schemaListingError(catalogName, workspace string, err error) error {
 		catalogName, workspace, err)
 }
 
-// schemaListingIsComplete is true when ListSchemas returns every schema of the
-// catalog: ownership, a direct Admin of the owning admins group's workspace,
-// USE_SCHEMA or ALL_PRIVILEGES each settle it. It reports errCatalogGone
-// when Databricks names the catalog missing.
-func schemaListingIsComplete(
-	ctx context.Context,
-	client *databricks.Client,
-	trust securableTrust,
-	annos *annotations.Annotations,
-) (bool, error) {
-	// An owner sees everything below it, and the metastore's owner is its admin.
-	if ownsPrincipal(trust.ownPrincipal, trust.metastoreOwner) || ownsPrincipal(trust.ownPrincipal, trust.parentOwner) {
-		return true, nil
-	}
-
-	// The workspace admins group acts as the owner for a direct Admin of its workspace.
-	if ownerWorkspaceID, ok := catalogAdminWorkspaceID(trust.parentOwner); ok {
-		admin, err := isWorkspaceAdmin(ctx, client, trust.ownPrincipal, ownerWorkspaceID, annos)
-		if err != nil || admin {
-			return admin, err
-		}
-	}
-
-	complete, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, trust.fullName,
-		schemaListingPrivileges, []string{errorCodeCatalogGone}, annos)
-	if errors.Is(err, errSecurableGone) {
-		return false, errCatalogGone
-	}
-
-	return complete, err
-}
-
 // schemaGrantsAreTrustworthy is true for an owner of the schema, catalog, or
 // metastore, a holder of MANAGE on the schema or catalog, or a direct Admin
 // when the workspace admins group owns the catalog.
@@ -428,24 +371,7 @@ func schemaGrantsAreTrustworthy(
 	}
 
 	// One effective read reports MANAGE on the schema and on the catalog above it.
-	return holdsEffectivePrivilegeOn(ctx, client, trust, databricks.SecurableSchema, trust.fullName, managePrivilege, annos)
-}
-
-func (b *schemaBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(schemaPrivileges)+1)
-	for _, privilege := range schemaPrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a schema in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a schema in Databricks"),
-	))
-
-	return rv, nil, nil
+	return holdsEffectivePrivilegeOn(ctx, client, trust, databricks.SecurableSchema, managePrivilege, annos)
 }
 
 func (b *schemaBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
@@ -494,9 +420,8 @@ func (b *schemaBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 }
 
 // entitlementOnLiveRoute rebuilds the entitlement's schema from what Databricks
-// reports now: the three owners the trust check short-circuits on ride on the
-// profile, where they can be hours old, so a transfer away from the connector
-// would otherwise let a truncated privilege list decide the write.
+// reports now: the owners the trust check short-circuits on ride on the profile,
+// where they can be hours old and let a truncated privilege list decide a write.
 func (b *schemaBuilder) entitlementOnLiveRoute(
 	ctx context.Context,
 	entitlement *v2.Entitlement,

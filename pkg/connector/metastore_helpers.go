@@ -480,30 +480,24 @@ func ownPrincipalScimID(
 	return id, nil
 }
 
-// managePrivilege is what a trust rule looks for when ownership did not settle
-// it. ALL_PRIVILEGES is deliberately not here: Databricks leaves MANAGE out of
-// it, so its holder still reads a partial privilege list.
-// https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges
+// managePrivilege is what a trust rule looks for when ownership did not settle it.
+// ALL_PRIVILEGES is deliberately not here: its holder still reads a partial
+// privilege list. The measurement is in docs/docs-info.md.
 var managePrivilege = []string{privilegeManage}
 
 // errSecurableGone reports that the securable a trust read addressed no longer
 // exists. Only a level that names its gone codes can raise it.
 var errSecurableGone = errors.New("securable no longer exists")
 
-// holdsPrivilegeOn reports whether the connector holds one of wanted. A refusal leaves it unproven. The read is not cached.
-//
-// goneCodes are the error_code values that prove the securable is gone. A level
-// that names them can tell an absence from a routing miss, so a 404 carrying one
-// reports errSecurableGone and any other 404 refuses the read instead of passing
-// as unproven. A level that names none keeps every 404 unproven, because it has
-// no way to tell the two apart.
+// holdsPrivilegeOn reports whether the connector holds one of wanted. A refusal
+// leaves it unproven, and a 404 is left to the level, which owns the gone codes.
+// The read is not cached.
 func holdsPrivilegeOn(
 	ctx context.Context,
 	client *databricks.Client,
 	trust securableTrust,
-	securableType, fullName string,
+	securableType string,
 	wanted []string,
-	goneCodes []string,
 	annos *annotations.Annotations,
 ) (bool, error) {
 	if trust.ownPrincipal == "" || trust.workspace == "" {
@@ -511,7 +505,7 @@ func holdsPrivilegeOn(
 	}
 
 	var holds bool
-	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, securableType, fullName, trust.ownPrincipal,
+	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
 		func(page []databricks.PrivilegeAssignment) (bool, error) {
 			for _, assignment := range page {
 				for _, privilege := range assignment.Privileges {
@@ -527,19 +521,15 @@ func holdsPrivilegeOn(
 		})
 	noteRateLimit(annos, rateLimit)
 	if err != nil {
-		if databricks.IsSecurableGone(err, goneCodes...) {
-			return false, errSecurableGone
-		}
-		if len(goneCodes) > 0 && apiStatus(err) == http.StatusNotFound {
-			return false, refuseUnreadable(fmt.Sprintf(
-				"databricks-connector: failed to read the connector's own privileges on %s %s", securableType, fullName), err)
+		if apiStatus(err) == http.StatusNotFound {
+			return false, fmt.Errorf("%w: %w", errTrustRead404, err)
 		}
 		if !deniesTrust(err) {
-			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on %s %s: %w", securableType, fullName, err)
+			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on %s %s: %w", securableType, trust.fullName, err)
 		}
 		ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own privileges on the securable cannot be read, so they stay unproven",
 			zap.String("securable_type", securableType),
-			zap.String("securable", fullName),
+			zap.String("securable", trust.fullName),
 			zap.Error(err))
 
 		return false, nil
@@ -560,7 +550,7 @@ func holdsEffectivePrivilegeOn(
 	ctx context.Context,
 	client *databricks.Client,
 	trust securableTrust,
-	securableType, fullName string,
+	securableType string,
 	wanted []string,
 	annos *annotations.Annotations,
 ) (bool, error) {
@@ -569,7 +559,7 @@ func holdsEffectivePrivilegeOn(
 	}
 
 	var holds bool
-	rateLimit, err := client.ForEachUncachedEffectivePermissionsPage(ctx, trust.workspace, securableType, fullName, trust.ownPrincipal,
+	rateLimit, err := client.ForEachUncachedEffectivePermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
 		func(page []databricks.EffectivePrivilegeAssignment) (bool, error) {
 			// The walk stops on the first page that holds one, so this never
 			// overwrites a hit with a later miss.
@@ -586,12 +576,12 @@ func holdsEffectivePrivilegeOn(
 		}
 		if !deniesTrust(err) {
 			return false, fmt.Errorf(
-				"databricks-connector: failed to read the connector's own effective privileges on %s %s: %w", securableType, fullName, err)
+				"databricks-connector: failed to read the connector's own effective privileges on %s %s: %w", securableType, trust.fullName, err)
 		}
 		ctxzap.Extract(ctx).Debug(
 			"databricks-connector: the connector's own effective privileges on the securable cannot be read, so they stay unproven",
 			zap.String("securable_type", securableType),
-			zap.String("securable", fullName),
+			zap.String("securable", trust.fullName),
 			zap.Error(err))
 
 		return false, nil
@@ -601,9 +591,8 @@ func holdsEffectivePrivilegeOn(
 }
 
 // assignmentListError explains a failed read of the workspaces a metastore is
-// assigned to, which decides which workspaces its securables are read through.
-// A 404 is not an empty assignment list: the SDK would skip the child List and
-// ConductorOne would delete what it contained.
+// assigned to. A 404 is not an empty assignment list: the SDK would skip the child
+// List and ConductorOne would delete what it contained.
 func assignmentListError(metastoreID string, err error) error {
 	if errors.Is(err, errMetastoreGone) {
 		return uhttp.WrapErrors(codes.FailedPrecondition,
@@ -614,25 +603,17 @@ func assignmentListError(metastoreID string, err error) error {
 		fmt.Sprintf("databricks-connector: failed to list the workspaces assigned to metastore %s", metastoreID), err)
 }
 
-// catalogAccept decides whether a workspace that serves the catalog is the one
-// to route through. It runs only after catalogThrough answered, so a gone answer
-// from it is the catalog disappearing between two reads rather than a workspace
-// the catalog is not bound to. A nil predicate accepts the first workspace that
-// serves the catalog.
+// catalogAccept decides whether a workspace that serves the catalog is the one to
+// route through. A nil predicate accepts the first workspace that serves it.
 type catalogAccept func(ctx context.Context, workspace databricks.Workspace, catalog *databricks.Catalog) (bool, error)
 
 // errCatalogNotAccepted reports that the catalog was served but no workspace
 // passed the caller's acceptance check.
 var errCatalogNotAccepted = errors.New("no workspace serving the catalog passed the acceptance check")
 
-// workspaceForCatalog returns the workspace to route the catalog through and the
-// catalog as that workspace read it. No workspace serving it is an error, never
-// an absence: a catalog bound to a workspace outside the sync, or one the
-// connector lost USE_CATALOG on, is not served either and still exists, so
-// reporting it as gone would delete its subtree and confirm a revoke that never
-// happened. It reports errCatalogGone only when every answer said gone and none
-// refused, and errCatalogNotAccepted when the catalog was served but accept
-// turned every workspace down.
+// workspaceForCatalog returns the workspace to route the catalog through. A catalog
+// no workspace serves is an error, never an absence, because reporting it gone would
+// delete its subtree; errCatalogNotAccepted means accept refused every workspace.
 func workspaceForCatalog(
 	ctx context.Context,
 	client *databricks.Client,

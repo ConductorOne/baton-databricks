@@ -154,8 +154,8 @@ func (d *Databricks) Validate(ctx context.Context) (annotations.Annotations, err
 	}
 
 	// Workspace enumeration is the other account-plane call every sync depends on.
-	// Per-workspace probing is deliberately not done here: a workspace the service
-	// principal can't reach is skipped during sync rather than failing validation.
+	// Per-workspace reach is not probed: syncing principals skips a workspace it
+	// cannot reach, a Unity Catalog type does not, so passing is not a promise.
 	annos := annotations.Annotations{}
 	workspaces, rateLimit, err := d.client.ListWorkspaces(ctx)
 	if rateLimit != nil {

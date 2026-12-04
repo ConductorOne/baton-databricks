@@ -237,6 +237,8 @@ A grant or revoke whose caller cannot read the catalog's full privilege list fai
 The connector asks every running workspace in scope attached to the metastore, so a catalog bound to one of those workspaces is included. A catalog bound only to workspaces the sync excludes is not listed, and C1 removes it and its grants.
 
 If the service principal cannot list catalogs at all through one of those workspaces, the connector cannot tell which catalogs are there, so the sync fails naming the metastore and that workspace instead of removing the catalogs it could not list. Give the service principal **Admin** on that workspace, or leave that workspace out with **Workspaces** or **Exclude Workspaces**.
+
+Either failure stops the whole sync, not only the catalogs. While it lasts, C1 stops receiving updates for users, groups, roles and workspaces as well, and keeps what it already has. Turn **Catalogs** off if you need the rest of the sync to keep running while you fix the permission.
 </Warning>
 
 ### Let the service principal list schemas and read their privileges
@@ -248,7 +250,7 @@ Skip the rest of this section if you are not syncing schemas, or if you will not
 To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
 <Warning>
-A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. If the metastore owner changes after catalog listing, a schema that the connector cannot completely list fails the sync with `cannot list every schema in catalog <name>`.
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed.
 </Warning>
 
 Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.

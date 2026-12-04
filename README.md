@@ -417,6 +417,18 @@ catalog, or holding `USE_CATALOG` on it, makes that catalog appear; `MANAGE`
 alone does not. Neither makes the other catalogs appear, and neither proves the
 list is complete.
 
+That refusal ends the whole run, not only the catalog pass. The connector
+returns `PermissionDenied`, which the SDK treats as a failure rather than a
+warning, so the sync exits non-zero and ConductorOne keeps what it already has
+for every type in that sync, principals included. Turning Catalogs on therefore
+makes metastore ownership a prerequisite for the sync as a whole. `Validate`
+does not catch it: it exercises the account plane, not ownership of each
+metastore, so a connector that validates can still fail every sync. The same
+holds when an in-scope workspace answers the catalog listing with 401, 403 or
+404: the connector cannot tell which catalogs that workspace would have shown,
+so it fails naming that workspace instead of guessing. Leave it out with `--workspaces`
+or `--databricks-exclude-workspaces`.
+
 Granting or revoking a catalog privilege requires the service principal to own
 the metastore or the catalog itself, hold `MANAGE` on the catalog, or have Admin
 assigned directly on the workspace whose admins group owns that catalog.

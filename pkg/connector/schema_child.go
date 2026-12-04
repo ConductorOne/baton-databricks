@@ -330,7 +330,7 @@ func schemaChildGrantsAreTrustworthy(
 
 	// MANAGE on the securable, its schema or its catalog makes the privilege
 	// list complete, and one effective read reports all three.
-	return holdsEffectivePrivilegeOn(ctx, client, trust, securableType, trust.fullName, managePrivilege, annos)
+	return holdsEffectivePrivilegeOn(ctx, client, trust, securableType, managePrivilege, annos)
 }
 
 // liveChildRoute rebuilds the route and the owners above a table or a volume from what
