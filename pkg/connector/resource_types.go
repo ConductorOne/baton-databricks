@@ -101,6 +101,6 @@ var (
 		DisplayName: "Schema",
 		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_APP},
 		Annotations: annotationsForStaticSecurableResourceType(
-			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage)...),
+			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage, permissionMetastoreAdmin)...),
 	}
 )

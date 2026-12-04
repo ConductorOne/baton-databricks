@@ -301,6 +301,9 @@
               },
               {
                 "permission": "MANAGE"
+              },
+              {
+                "permission": "Metastore admin"
               }
             ]
           },
@@ -341,6 +344,9 @@
           },
           {
             "permission": "MANAGE"
+          },
+          {
+            "permission": "Metastore admin"
           }
         ]
       },
