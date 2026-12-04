@@ -77,6 +77,9 @@ The Metastores, Catalogs, Schemas, Tables and Volumes resource types are turned 
 - A catalog is synced when any running workspace in scope attached to its metastore lists it, and the same catalog name is kept once per metastore. A catalog that only excluded workspaces can reach is not synced.
 - The built-in `system` catalog is never synced, and neither is any other catalog Databricks marks as a system catalog, whoever owns it. Their schemas are not synced either.
 - `information_schema` is skipped in every catalog.
+- C1 shows the privileges assigned directly on each metastore, catalog, schema, table and volume. Databricks passes privileges down the hierarchy, but C1 does not show an inherited privilege on the level below: a user with **SELECT** on a catalog has no **SELECT** grant on its schemas or their tables in C1.
+- C1 identifies a catalog by its name, and a schema, table and volume by their full name (`<catalog>.<schema>`, `<catalog>.<schema>.<name>`). When you rename any of them in Databricks, C1 removes the old resource with its grants and adds a new one. A rename higher up does the same to everything under it, so a catalog rename re-keys its schemas and their tables and volumes.
+- Revoking **ALL_PRIVILEGES** on a metastore, catalog, schema, table or volume removes every privilege the principal holds directly on it, not only **ALL_PRIVILEGES**: Databricks drops the principal's other direct privileges on that securable in the same change. Measured on a table, the revoke takes 6 other privileges with it, and on a volume 3. The revoke succeeds, and C1 shows those other grants until the next sync.
 - If a catalog becomes unreachable, access requests can fail until the connector can distinguish deletion from a binding or visibility change. Catalog ownership or **MANAGE** alone cannot prove deletion; that check requires the **Metastore Admin**.
 - Unity Catalog tags are not synced.
 </Note>
@@ -238,12 +241,14 @@ If the service principal cannot list catalogs at all through one of those worksp
 
 ### Let the service principal list schemas and read their privileges
 
-Skip this section if you are not syncing schemas, or if the service principal is the **Metastore Admin**, owns the catalog, or is a direct **Admin** of the workspace whose admins group owns the catalog.
+Schemas sync under their catalog and metastore, so the service principal itself must own the metastore, as described in [Let the service principal read catalogs](#let-the-service-principal-read-catalogs). Workspace **Admin**, or **MANAGE** and **USE CATALOG** on a catalog, does not replace that: the sync fails at catalog listing before the connector reads any schema.
 
-Listing the schemas and reading their privileges are two different rights on the catalog. **USE SCHEMA** or **ALL PRIVILEGES** lists every schema. **MANAGE** reads who holds what on each one, and it does not list them: Databricks shows a caller only the schemas it owns or holds **USE SCHEMA** on, so a service principal with only **MANAGE** gets a shorter list and the sync fails naming the catalog instead of reporting it. Grant it **MANAGE** and **USE SCHEMA** to cover both.
+Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema privileges from C1. The metastore owner already lists every schema and reads who holds what on each one.
+
+To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
 <Warning>
-A catalog whose schemas cannot all be listed fails the sync with `cannot list every schema in catalog <name>`, and a schema whose privileges cannot all be read fails it with `cannot read every privilege on schema <name> through workspace <workspace>`.
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed. If the metastore owner changes after catalog listing, a schema that the connector cannot completely list fails the sync with `cannot list every schema in catalog <name>`.
 </Warning>
 
 Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.
@@ -337,8 +342,8 @@ To complete this task, you'll need:
   <Step>
   Optionally, narrow what the connector syncs:
 
-    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores and catalogs sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
-    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore or catalog that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
+    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores, catalogs, schemas, tables and volumes sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
+    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore, catalog, schema, table or volume that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
 
   Fill in **Workspaces** or **Exclude Workspaces**, not both.
   </Step>
@@ -443,7 +448,7 @@ stringData:
 
   # Optional: limit the sync to specific workspaces
   # (workspace name, deployment name, or numeric ID).
-  # Also scopes which metastores sync: narrowing it removes metastores that no listed workspace is attached to.
+  # Also scopes which metastores, catalogs, schemas, tables and volumes sync: narrowing it removes metastores that no listed workspace is attached to, with everything under them.
   # Mutually exclusive with BATON_DATABRICKS_EXCLUDE_WORKSPACES — set one or the other, never both.
   # BATON_WORKSPACES: <workspace-a,workspace-b>
 
