@@ -49,7 +49,10 @@ const (
 	schemaTrustRemedy = "the connector's service principal must own the metastore, the parent catalog or the schema, hold MANAGE on the schema or " +
 		"on the parent catalog, or be assigned Admin directly on the workspace whose admins group owns the parent catalog"
 
-	schemaListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
+	// The ownership gate has already accepted the caller by the time a listing refusal
+	// can happen, so the remedy names what is left: reaching the catalog through that
+	// workspace.
+	schemaListRemedy = "this service principal must be able to use that workspace, and the catalog must be bound to it"
 
 	errorCodeSchemaGone = "SCHEMA_DOES_NOT_EXIST"
 )
@@ -260,15 +263,24 @@ func (b *schemaBuilder) pushRoute(
 	}
 
 	owner := routes[0].MetastoreOwner
+	// Databricks answers a partial schema list with 200, so a caller that does not own
+	// the metastore cannot tell a short list from a complete one, and emitting it would
+	// revoke the schemas ConductorOne cannot see. The catalog List refuses the same
+	// caller earlier in a full sync; this repeats the check on the owner already read
+	// here so no other call path into this builder can emit a partial list.
+	if !ownsPrincipal(b.clientID, owner) {
+		return status.Errorf(codes.PermissionDenied,
+			"databricks-connector: cannot list every schema of catalog %s in metastore %s; %s",
+			catalogName, metastoreID, catalogListRemedy)
+	}
+
 	usable, err := workspacesFromRoutes(routes)
 	if err != nil {
 		return err
 	}
 
-	// The first workspace serving the catalog answers for it: the catalog List
-	// refuses a caller that does not own the metastore before any catalog is
-	// emitted, and every route carries that same owner, so there is nothing left
-	// for an acceptance check to decide here.
+	// The first workspace serving the catalog answers for it, and every route carries
+	// the owner the check above accepted.
 	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, nil, annos)
 	if err != nil {
 		// A catalog proved gone holds no schemas, and the catalog syncer drops the
