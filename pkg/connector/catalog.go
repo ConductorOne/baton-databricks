@@ -221,10 +221,9 @@ type catalogRoute struct {
 	MetastoreOwner string `json:"o"`
 }
 
-// List reads a metastore's catalogs through every running in-scope workspace.
-// A catalog bound to only one of them is absent from the others. A caller who
-// does not own the metastore is refused before any catalog is emitted, so
-// ConductorOne keeps the catalogs that caller cannot see.
+// List reads a metastore's catalogs through every running in-scope workspace,
+// because a catalog bound to one of them is absent from the others. A caller that
+// does not own the metastore is refused before any catalog is emitted.
 func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if parentResourceID.GetResourceType() != metastoreResourceType.Id {
 		return nil, nil, nil
@@ -282,11 +281,9 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 			continue
 		}
 
-		// No per-catalog trust check runs here: the refusal above returns unless
-		// the caller is the metastore owner, and every route carries that same
-		// owner, so the check could only pass. Grants and provisioning still run
-		// it, because they address one catalog through a route this list did not
-		// build.
+		// The refusal above returns unless the caller owns the metastore, so a
+		// per-catalog trust check here could only pass. Grants and writes still run
+		// it, on a route this listing did not build.
 		built, err := catalogResource(&catalog, metastoreID, parentResourceID, route)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf(
@@ -562,16 +559,9 @@ func (b *catalogBuilder) entitlementOnLiveRoute(
 	return routedEntitlement(entitlement, catalog, metastoreID, route)
 }
 
-// liveCatalogRoute picks the workspace a write to a catalog, or to anything under
-// it, goes through. The workspace an earlier sync wrote on the profile is tried
-// first, with one catalog read and no account listing: that read answers what the
-// two listings were asked for, since a workspace that returns this metastore's
-// catalog is by construction running and still serving it. The listings run only
-// when the profile names no workspace, this sync no longer admits it, or it no
-// longer serves the catalog. A catalog no workspace serves is not proof of
-// deletion, so that case is settled against the metastore's unbound listing.
-// noRoute completes the error when no workspace in scope serves the catalog: the
-// levels word it differently, so the caller says what it wanted the route for.
+// liveCatalogRoute picks the workspace a write to a catalog goes through: the one
+// an earlier sync wrote on the profile while it still serves the catalog, otherwise
+// a listing walk. noRoute words the no-workspace error for the calling level.
 func liveCatalogRoute(
 	ctx context.Context,
 	client *databricks.Client,
@@ -584,11 +574,9 @@ func liveCatalogRoute(
 	var probe catalogProbe
 	if route, ok := profileCatalogRoute(client, workspaces, resource, metastoreOwner); ok {
 		catalog, err := catalogThrough(ctx, client, route.Workspace, metastoreID, catalogName, annos)
-		// This read is an optimization, so no answer it gives is fatal: a catalog
-		// absent from this one workspace is not absent from the metastore, a refusal
-		// here is not a refusal everywhere, and a workspace that has stopped serving
-		// is what the walk exists to route around. Anything short of the catalog
-		// falls through, and only the walk's own errors reach the caller.
+		// This read is an optimization, so no answer it gives is fatal: absent or
+		// refused here is neither absent nor refused everywhere. Anything short of
+		// the catalog falls through to the walk.
 		switch {
 		case err == nil:
 		case errors.Is(err, errCatalogGone):
@@ -639,10 +627,9 @@ func liveCatalogRoute(
 	}, catalog, nil
 }
 
-// catalogProbe is the outcome of the one read liveCatalogRoute makes
-// through the profile workspace. The walk carries it so that workspace is not
-// read a second time and its answer still counts toward "gone everywhere".
-// A zero value means nothing was read and the walk reads every workspace.
+// catalogProbe carries the read liveCatalogRoute already made, so the walk does
+// not repeat that workspace while its answer still counts toward "gone
+// everywhere". A zero value means the walk reads every workspace.
 type catalogProbe struct {
 	workspace string
 	gone      bool
@@ -650,10 +637,8 @@ type catalogProbe struct {
 }
 
 // profileCatalogRoute is the route an earlier sync wrote, when this sync still
-// admits that workspace. The profile carries the three identifiers the
-// configuration matches on, so the allowlist and the exclude set are both
-// answered here without reading the account's workspaces or the metastore's
-// assignments.
+// admits that workspace. The profile carries the identifiers the allowlist and the
+// exclude set match on, so neither needs an account read.
 func profileCatalogRoute(
 	client *databricks.Client,
 	workspaces map[string]struct{},
@@ -707,10 +692,8 @@ func entitlementOnResource(entitlement *v2.Entitlement, routed *v2.Resource) (*v
 	return copyEntitlement, nil
 }
 
-// confirmCatalogGone turns "no workspace in scope lists the catalog" into proof
-// of deletion, which only the metastore owner can get: it lists the metastore's
-// catalogs with include_unbound=true, where a catalog hidden by a binding still
-// appears.
+// confirmCatalogGone turns "no workspace in scope lists the catalog" into proof of
+// deletion. Only the metastore owner can get it, through the unbound listing.
 func confirmCatalogGone(
 	ctx context.Context,
 	client *databricks.Client,

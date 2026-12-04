@@ -62,10 +62,9 @@ var schemaPrivileges = slices.DeleteFunc(slices.Clone(catalogPrivileges), func(p
 	return slices.Contains([]string{"BROWSE", "CREATE_SCHEMA", "USE_CATALOG"}, privilege)
 })
 
-// schemaListingPrivileges is what the connector accepts on the catalog as proof
-// that its schema listing is complete. MANAGE is deliberately not one of them,
-// and neither of these proves a privilege read complete. The measurement behind
-// both is in docs/docs-info.md.
+// schemaListingPrivileges is what the connector accepts on the catalog as proof that
+// its schema listing is complete. MANAGE is deliberately not one of them, and none of
+// these proves a privilege read complete. The measurement is in docs/docs-info.md.
 var schemaListingPrivileges = []string{"USE_SCHEMA", "ALL_PRIVILEGES"}
 
 var schemaLevel = securableLevel{
@@ -161,10 +160,9 @@ func schemaResource(
 	)
 }
 
-// schemaRoute is the workspace a catalog's schemas are listed through, carried
-// in the page token so later pages neither re-resolve it nor prove the listing
-// complete again. It is the catalog's route plus the catalog's owner, which a
-// schema's trust check needs and a catalog's does not.
+// schemaRoute is the workspace a catalog's schemas are listed through, carried in the
+// page token so later pages neither re-resolve it nor re-prove the listing. It adds
+// the catalog's owner, which a schema's trust check needs and a catalog's does not.
 type schemaRoute struct {
 	catalogRoute
 	CatalogOwner string `json:"c"`
@@ -245,11 +243,9 @@ func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 	return rv, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextToken}, nil
 }
 
-// pushRoute records the first workspace of the catalog's own route list that
-// both lists the catalog and can read every schema, and refuses when none can:
-// returning no schemas would make C1 delete them. The list is the one the
-// catalog was emitted from, so this cannot end up routing through a workspace
-// set the catalog syncer did not use.
+// pushRoute records the first workspace of the catalog's own route list that both
+// lists the catalog and can read every schema, and refuses when none can: returning
+// no schemas would make C1 delete them.
 func (b *schemaBuilder) pushRoute(
 	ctx context.Context,
 	metastoreID, catalogName string,
@@ -337,8 +333,7 @@ func schemaListingError(catalogName, workspace string, err error) error {
 
 // schemaListingIsComplete is true when ListSchemas returns every schema of the
 // catalog: ownership, a direct Admin of the owning admins group's workspace,
-// USE_SCHEMA or ALL_PRIVILEGES each settle it. It reports errCatalogGone
-// when Databricks names the catalog missing.
+// USE_SCHEMA or ALL_PRIVILEGES each settle it.
 func schemaListingIsComplete(
 	ctx context.Context,
 	client *databricks.Client,
@@ -439,9 +434,8 @@ func (b *schemaBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 }
 
 // entitlementOnLiveRoute rebuilds the entitlement's schema from what Databricks
-// reports now: the three owners the trust check short-circuits on ride on the
-// profile, where they can be hours old, so a transfer away from the connector
-// would otherwise let a truncated privilege list decide the write.
+// reports now: the owners the trust check short-circuits on ride on the profile,
+// where they can be hours old and let a truncated privilege list decide a write.
 func (b *schemaBuilder) entitlementOnLiveRoute(
 	ctx context.Context,
 	entitlement *v2.Entitlement,

@@ -161,10 +161,9 @@ func trustReadError(level securableLevel, fullName, workspace string, err error)
 		level.noun, fullName, workspace), err)
 }
 
-// StaticEntitlements is one permission entitlement per privilege the level
-// grants, plus ownership. The list reads the same at every level, so the
-// embedded securableOps carries it and the privileges and the noun come from
-// the level rather than from a copy per builder.
+// StaticEntitlements is one permission entitlement per privilege the level grants,
+// plus ownership. The privileges and the noun come from the level, so the embedded
+// securableOps covers every builder.
 func (o securableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
 	rv := make([]*v2.Entitlement, 0, len(o.level.privileges)+1)
@@ -182,11 +181,9 @@ func (o securableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([
 	return rv, nil, nil
 }
 
-// syncGrants emits the privileges held on one securable, plus its owner.
-// The workspace comes off the profile the last List wrote: every Unity Catalog
-// read is addressed to a workspace host, and resolving one here would be an
-// account-plane round trip per securable. newLocal, when set, builds a resolver
-// for the workspace admins alias rows of this page; their grants are immutable.
+// syncGrants emits the privileges held on one securable, plus its owner. The
+// workspace comes off the profile the last List wrote, which saves an account-plane
+// round trip per securable. newLocal resolves the immutable admins-alias rows.
 func (o securableOps) syncGrants(
 	ctx context.Context,
 	resource *v2.Resource,
@@ -477,10 +474,9 @@ func (o securableOps) grant(
 	return annos, nil
 }
 
-// revoke removes one privilege. Databricks no-ops a privilege already
-// absent, so the pre-read decides GrantAlreadyRevoked and the echo confirms the
-// removal. A securable the trust check proves gone holds nothing to revoke, so
-// it reports the grant already revoked rather than an unreadable securable.
+// revoke removes one privilege. The pre-read decides GrantAlreadyRevoked and the
+// echo confirms the removal. A securable the trust check proves gone reports the
+// grant already revoked rather than an unreadable securable.
 func (o securableOps) revoke(
 	ctx context.Context,
 	principal *v2.ResourceId,
@@ -548,11 +544,9 @@ func (o securableOps) revoke(
 	return annos, nil
 }
 
-// isSecurableGoneSentinel reports whether err is one of the sentinels for a
-// securable Databricks named as missing: the shared one a trust read raises, or
-// a per-level one naming the securable itself or a parent. Callers that need
-// only the shared sentinel, because they translate it into a per-level one,
-// compare against errSecurableGone directly.
+// isSecurableGoneSentinel reports whether err is one of the sentinels for a securable
+// named as missing: the shared one a trust read raises, or a per-level one. A caller
+// that translates the shared one compares against errSecurableGone directly.
 func isSecurableGoneSentinel(err error) bool {
 	return errors.Is(err, errSecurableGone) || errors.Is(err, errCatalogGone) || errors.Is(err, errMetastoreGone)
 }
