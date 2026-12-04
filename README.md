@@ -410,15 +410,33 @@ is not one of them: it reads the privileges and does not return the schemas. A s
 principal holding only one of them syncs its schemas and then fails on their
 grants.
 
-For a table's or a volume's full grants list, and to grant or revoke one of
-their privileges, the service principal must own the metastore, the catalog, the
-schema or the object itself, hold `MANAGE` on the object, its schema or its
-catalog, or have Admin assigned directly on the workspace whose admins group
-owns the catalog. Listing them is a separate right, and a stricter one than
-listing the schemas: ownership of the metastore, the catalog or the schema, that
-same Admin standing, or `ALL_PRIVILEGES` on the catalog. `USE_SCHEMA` returns
-every schema and does not return every table or volume, so a service principal
-holding only it syncs the schemas and then fails on their children.
+Tables and volumes hang from catalogs, so listing the catalogs gates them too: a
+service principal that does not own the metastore is refused that list before
+any catalog is emitted, and nothing under it is reached. Owning the metastore is
+the sync requirement for both types.
+
+The connector still checks each level on its own, so a failure names the level
+that failed. Listing every table or volume is a stricter right than listing the
+schemas: ownership of the metastore, the catalog or the schema, that same Admin
+standing, or `ALL_PRIVILEGES` on the catalog. `USE_SCHEMA` returns every schema
+and does not return every table or volume, so a service principal holding only
+it syncs the schemas and then fails on their children. The metastore owner
+satisfies every one of these.
+
+Neither of the two rights covers the other, because Databricks leaves `MANAGE`
+out of `ALL_PRIVILEGES`. A service principal granted only `ALL_PRIVILEGES` on
+the catalog lists the tables and volumes and then fails reading their
+privileges; one granted only `MANAGE` fails on the listing before that.
+
+Reading a table's or a volume's full grants list, and granting or revoking one
+of their privileges, is a separate check and a wider one: the service principal
+must own the metastore, the catalog, the schema or the object itself, hold
+`MANAGE` on the object, its schema or its catalog, or have Admin assigned
+directly on the workspace whose admins group owns the catalog. Ownership of the
+catalog or the schema, `MANAGE`, and that same Admin standing each authorize a
+write on an object this service principal could not have synced. `ALL_PRIVILEGES`
+is not one of them: it completes the listing and authorizes no write, because
+Databricks leaves `MANAGE` out of it.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`

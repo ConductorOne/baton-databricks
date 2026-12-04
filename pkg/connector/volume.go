@@ -215,7 +215,7 @@ func (b *volumeBuilder) Grant(ctx context.Context, principal *v2.Resource, entit
 
 	writeAnnos, err := b.grant(ctx, principal.GetId(), routed)
 
-	return append(annos, writeAnnos...), err
+	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
 func (b *volumeBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotations.Annotations, error) {
@@ -234,7 +234,7 @@ func (b *volumeBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 
 	writeAnnos, err := b.revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 
-	return append(annos, writeAnnos...), err
+	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
 // entitlementOnLiveRoute reads the volume itself after its parents, because its

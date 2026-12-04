@@ -68,6 +68,24 @@ func noteRateLimit(annos *annotations.Annotations, rateLimit *v2.RateLimitDescri
 	}
 }
 
+// mergeWriteAnnotations folds a provisioning write's annotations into the ones
+// the reads that routed it already collected. Both carry a RateLimitDescription
+// and the SDK reads the first one it finds, so the write's has to replace the
+// read's rather than queue behind it.
+func mergeWriteAnnotations(annos, writeAnnos annotations.Annotations) annotations.Annotations {
+	rateLimit := &v2.RateLimitDescription{}
+	if held, err := writeAnnos.Pick(rateLimit); err == nil && held {
+		annos.Update(rateLimit)
+	}
+	for _, anno := range writeAnnos {
+		if !anno.MessageIs(rateLimit) {
+			annos = append(annos, anno)
+		}
+	}
+
+	return annos
+}
+
 func annotationsForUserResourceType() annotations.Annotations {
 	annos := annotations.Annotations{}
 	annos.Update(&v2.SkipEntitlementsAndGrants{})

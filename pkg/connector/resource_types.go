@@ -107,7 +107,8 @@ var (
 	tableResourceType = &v2.ResourceType{
 		Id:          "table",
 		DisplayName: "Table",
-		Annotations: annotationsForSecurableResourceType(securablePermissions(permissionUseCatalog, permissionUseSchema)...),
+		Annotations: annotationsForSecurableResourceType(
+			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage)...),
 	}
 
 	volumeResourceType = &v2.ResourceType{
@@ -116,7 +117,8 @@ var (
 		Annotations: annotations.New(
 			&v2.OptInRequired{},
 			&v2.SkipEntitlements{},
-			capabilityPermissions(securablePermissions(permissionUseCatalog, permissionUseSchema)...),
+			capabilityPermissions(
+				securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage)...),
 		),
 	}
 )

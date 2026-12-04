@@ -423,6 +423,12 @@
               },
               {
                 "permission": "USE_SCHEMA"
+              },
+              {
+                "permission": "ALL_PRIVILEGES"
+              },
+              {
+                "permission": "MANAGE"
               }
             ]
           }
@@ -457,6 +463,12 @@
           },
           {
             "permission": "USE_SCHEMA"
+          },
+          {
+            "permission": "ALL_PRIVILEGES"
+          },
+          {
+            "permission": "MANAGE"
           }
         ]
       },
@@ -540,6 +552,12 @@
               },
               {
                 "permission": "USE_SCHEMA"
+              },
+              {
+                "permission": "ALL_PRIVILEGES"
+              },
+              {
+                "permission": "MANAGE"
               }
             ]
           }
@@ -574,6 +592,12 @@
           },
           {
             "permission": "USE_SCHEMA"
+          },
+          {
+            "permission": "ALL_PRIVILEGES"
+          },
+          {
+            "permission": "MANAGE"
           }
         ]
       },

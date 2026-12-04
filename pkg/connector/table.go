@@ -358,7 +358,7 @@ func (b *tableBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 
 	writeAnnos, err := b.withLevel(tableLevel(privilegesForTable(ctx, resource))).grant(ctx, principal.GetId(), routed)
 
-	return append(annos, writeAnnos...), err
+	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
 // refuseUngrantableTablePrivilege rejects the two privileges a table reports but
@@ -404,7 +404,7 @@ func (b *tableBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotatio
 	writeAnnos, err := b.withLevel(tableLevel(privilegesForTable(ctx, routed.GetResource()))).
 		revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 
-	return append(annos, writeAnnos...), err
+	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
 // entitlementOnLiveRoute reads the table itself after its parents, because the
