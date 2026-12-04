@@ -111,9 +111,9 @@ and Metastores, and tables and volumes need Schemas as well. They all use the
 existing OAuth credentials and configuration fields.
 
 The opt-in is a ConductorOne setting, so it does not apply to the CLI. A local
-run with no selection syncs every type, and it fails on a service principal that
-cannot list every table and volume. Pass `--sync-resource-types` to limit it, for
-example `--sync-resource-types account,user,group,metastore,catalog,schema`.
+run with no selection syncs every type, and it fails at catalog listing on a
+service principal that does not own the metastore. Pass `--sync-resource-types`
+to limit it, for example `--sync-resource-types account,user,group,metastore`.
 
 ## Authentication
 
@@ -391,8 +391,7 @@ privilege held by the built-in workspace admins group, which is read-only. The
 
 Revoking `ALL_PRIVILEGES` removes every privilege the principal holds directly
 on that securable, not only `ALL_PRIVILEGES`: Databricks drops the principal's
-other direct privileges on it in the same change. Measured on a table, the
-revoke takes 6 other privileges with it, and on a volume 3. The revoke reports
+other direct privileges on it in the same change. The revoke reports
 success, and ConductorOne keeps showing those other grants until the next sync.
 
 If a securable becomes unreachable, provisioning must distinguish deletion from

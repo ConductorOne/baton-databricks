@@ -108,7 +108,7 @@ var (
 		Id:          "table",
 		DisplayName: "Table",
 		Annotations: annotationsForSecurableResourceType(
-			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage)...),
+			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage, permissionMetastoreAdmin)...),
 	}
 
 	volumeResourceType = &v2.ResourceType{
@@ -118,7 +118,7 @@ var (
 			&v2.OptInRequired{},
 			&v2.SkipEntitlements{},
 			capabilityPermissions(
-				securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage)...),
+				securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeAllPrivileges, privilegeManage, permissionMetastoreAdmin)...),
 		),
 	}
 )

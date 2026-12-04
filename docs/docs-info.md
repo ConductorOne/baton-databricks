@@ -53,7 +53,7 @@ While developing the connector, please fill out this form. This information is n
 
    - If applicable: Is the list of scopes or permissions different to sync (read) versus provision (read-write)? If so, list the difference here.
 
-     > No separate OAuth scopes. The sync no longer repeats a per-catalog trust check: listing the catalogs already requires metastore ownership, and that owner reads every privilege below it. A catalog write still runs the check, because it addresses one catalog through a route the listing did not build, so it requires metastore or catalog ownership, `MANAGE` on the catalog, or direct Admin on the workspace whose admins group owns it; proving a catalog absent requires metastore ownership.
+     > No separate OAuth scopes. The sync no longer repeats a per-catalog trust check: listing the catalogs already requires metastore ownership, and that owner reads every privilege below it. A catalog write still runs the check, because it addresses one catalog through a route the listing did not build, so it requires metastore or catalog ownership, `MANAGE` on the catalog, or direct Admin on the workspace whose admins group owns it; proving a catalog absent requires metastore ownership. A table or volume write runs the same kind of check and takes wider rights than a sync: ownership of the metastore, the catalog, the schema or the object, `MANAGE` on the object, its schema or its catalog, or direct Admin on the workspace whose admins group owns the catalog. Syncing them takes metastore ownership.
 
    - What level of access or permissions does the user need in order to create the credentials? (For example, must be a super administrator, must have access to the admin console, etc.)
 

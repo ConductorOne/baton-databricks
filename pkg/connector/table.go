@@ -217,6 +217,8 @@ func (b *tableBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId
 			var rv []*v2.Resource
 			for _, table := range tables {
 				if table.Name == "" {
+					ctxzap.Extract(ctx).Debug("databricks-connector: skipping a table with no name",
+						zap.String("schema", catalogName+schemaNameSeparator+schemaName))
 					continue
 				}
 

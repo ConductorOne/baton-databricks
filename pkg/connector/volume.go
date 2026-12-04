@@ -12,6 +12,8 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
+	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -152,6 +154,8 @@ func (b *volumeBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 			var rv []*v2.Resource
 			for _, volume := range volumes {
 				if volume.Name == "" {
+					ctxzap.Extract(ctx).Debug("databricks-connector: skipping a volume with no name",
+						zap.String("schema", catalogName+schemaNameSeparator+schemaName))
 					continue
 				}
 
