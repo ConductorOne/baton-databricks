@@ -70,9 +70,10 @@ func (g *groupBuilder) updateRuleSetsResolvingConflict(
 		backoff *= 2
 
 		if attempt == 0 {
-			// The caller's body came from its earlier cached ListRuleSets, so it carries a
-			// stale etag no retry can converge: re-list fresh and re-apply the intended
-			// change to the current state before the first retry.
+			// The RBAC store may have moved on between the caller's read and this conflict
+			// write, so the caller's body carries an etag no retry can converge against:
+			// re-list fresh and re-apply the intended change to the current state before
+			// the first retry.
 			fresh, _, ferr := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId)
 			if ferr != nil {
 				return fmt.Errorf("databricks-connector: failed to re-list rule sets for group %s: %w", groupId, ferr)

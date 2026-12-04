@@ -301,7 +301,7 @@
       "patch": {
         "operationId": "patchAccountUser",
         "summary": "Patch an account user (enable/disable)",
-        "description": "Backs the `enable_user` / `disable_user` actions (`Databricks.setUserActive` in `pkg/connector`) and the account-plane role grant/revoke writes (`Databricks.patchUser`, one add/remove operation per write). Idempotent; no preflight GET.",
+"description": "Backs the `enable_user` / `disable_user` actions (`Client.SetUserActive`) and the account-plane role grant/revoke writes (`Client.PatchUser` called from `roleBuilder.Grant` / `roleBuilder.Revoke` in `pkg/connector/roles.go`), each write a single add/remove SCIM PATCH operation on the roles/entitlements attribute. Idempotent; no preflight GET.",
         "externalDocs": {
           "description": "Databricks API reference",
           "url": "https://docs.databricks.com/api/scim/v1/patch-account-user"
@@ -1300,7 +1300,7 @@
       "patch": {
         "operationId": "patchWorkspaceUser",
         "summary": "Patch a workspace user",
-        "description": "Backs the role grant/revoke writes for workspace users (`Databricks.patchUser` in `pkg/connector`, one add/remove operation per write). Idempotent replace of a single roles entry.",
+"description": "Backs the role grant/revoke writes for workspace users (`Client.PatchUser` called from `roleBuilder.Grant` / `roleBuilder.Revoke` in `pkg/connector/roles.go`), each write a single add/remove SCIM PATCH operation on the roles/entitlements attribute. Idempotent; no preflight GET.",
         "externalDocs": {
           "description": "Databricks API reference",
           "url": "https://docs.databricks.com/api/workspace/users-patch"

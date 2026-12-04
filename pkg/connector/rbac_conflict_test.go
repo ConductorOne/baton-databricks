@@ -515,9 +515,9 @@ func TestGroupRevokeRBACConflictReadBackAbsentSucceedsThroughBuilder(t *testing.
 }
 
 // TestRuleSetGrantRBACConflictRebasesOnFreshList pins the stale-etag convergence: the
-// caller's body came from its earlier cached ListRuleSets, so on the first marker 409 the
-// retry must carry the intended change re-applied to a freshly listed state (other
-// principals preserved), not the stale pre-write body.
+// RBAC store may have moved on between the caller's read and the conflict write, so on
+// the first marker 409 the retry must carry the intended change re-applied to a freshly
+// listed state (other principals preserved), not the stale pre-write body.
 func TestRuleSetGrantRBACConflictRebasesOnFreshList(t *testing.T) {
 	var putBodies []string
 	ruleSetGets := 0
