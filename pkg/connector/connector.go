@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -14,9 +15,11 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/cli"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/field"
+	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
+	"google.golang.org/grpc/codes"
 )
 
 type Databricks struct {
@@ -197,6 +200,9 @@ func NewConnector(ctx context.Context, cfg *config.Databricks, opts *cli.Connect
 	if err != nil {
 		return nil, nil, fmt.Errorf("databricks-connector: %w", err)
 	}
+	if err := validateBaseURL(cfg.BaseUrl); err != nil {
+		return nil, nil, fmt.Errorf("databricks-connector: %w", err)
+	}
 	// Without the runtime's token source there is no JWT to exchange, and falling
 	// through to the client secret would fail later with a misleading error.
 	if authMethod == config.WorkloadIdentityC1AuthMethod && tokenSource == nil {
@@ -281,4 +287,22 @@ func resolveHosts(cfg *config.Databricks) (string, string, error) {
 	}
 
 	return hostname, accountHostname, nil
+}
+
+// base-url replaces the workspace host, so it takes the same domain check.
+// The test-server env var is the only bypass, matching hostname.
+func validateBaseURL(raw string) error {
+	if raw == "" || os.Getenv(envAllowAnyHost) != "" {
+		return nil
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return uhttp.WrapErrors(codes.InvalidArgument,
+			fmt.Sprintf("base-url %q: expected an absolute URL whose host is a Databricks domain", raw),
+			fmt.Errorf("base-url is not an absolute URL"))
+	}
+
+	_, err = databricks.ValidateHostname("base-url", u.Hostname())
+	return err
 }
