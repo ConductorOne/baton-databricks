@@ -37,6 +37,10 @@ While developing the connector, please fill out this form. This information is n
    > | `cloud.databricks.mil` | `accounts-dod.cloud.databricks.mil` |
    > | `usgov.databricks.azure.us` | `accounts.usgov.databricks.azure.us` |
    > | `databricks.azure.cn` | `accounts.databricks.azure.cn` |
+   >
+   > The last four rows were derived from the workspace suffix and have not been
+   > run against a tenant on those clouds. If sign-in fails there, set Account
+   > Hostname to the account console you actually use.
 
 2. For each item in the list above:
    - How does a user create or look up that credential or info? Please include links to (non-gated) documentation, screenshots (of the UI or of gated docs), or a video of the process.

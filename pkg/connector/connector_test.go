@@ -9,6 +9,11 @@ import (
 // Regression for CXH-2165: with account-hostname unset the Azure/GCP hostname
 // calculation must run. A non-empty field default here silently masks it.
 func TestResolveHosts(t *testing.T) {
+	// The bypass skips the whole hostname calculation, so a dev shell that
+	// exports it would make every case below pass without running the code
+	// this test is about.
+	t.Setenv(envAllowAnyHost, "")
+
 	cases := []struct {
 		name            string
 		accountHostname string

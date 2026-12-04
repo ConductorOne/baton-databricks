@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/conductorone/baton-databricks/pkg/config"
@@ -182,6 +183,14 @@ func New(
 
 const envAllowAnyHost = "BATON_DATABRICKS_ALLOW_ANY_HOST"
 
+// allowAnyHost reads the bypass once for both host checks, so neither can drift
+// from the other. ParseBool is what decides: an operator who exports 0 or false
+// means off, and a bare non-empty test would read either as on.
+func allowAnyHost() bool {
+	allow, err := strconv.ParseBool(os.Getenv(envAllowAnyHost))
+	return err == nil && allow
+}
+
 // NewConnector returns a new connector builder from a configuration struct.
 func NewConnector(ctx context.Context, cfg *config.Databricks, opts *cli.ConnectorOpts) (connectorbuilder.ConnectorBuilderV2, []connectorbuilder.Opt, error) {
 	// The auth method decides which fields are required. Validating without it
@@ -263,7 +272,7 @@ func prepareClientAuth(cfg *config.Databricks, authMethod string, tokenSource oa
 
 func resolveHosts(cfg *config.Databricks) (string, string, error) {
 	// Environment variable, not a config field: a served config can set any field.
-	if os.Getenv(envAllowAnyHost) != "" {
+	if allowAnyHost() {
 		accountHostname := cfg.AccountHostname
 		if accountHostname == "" {
 			accountHostname = databricks.GetAccountHostname(cfg.Hostname)
@@ -292,7 +301,7 @@ func resolveHosts(cfg *config.Databricks) (string, string, error) {
 // base-url replaces the workspace host, so it takes the same domain check.
 // The test-server env var is the only bypass, matching hostname.
 func validateBaseURL(raw string) error {
-	if raw == "" || os.Getenv(envAllowAnyHost) != "" {
+	if raw == "" || allowAnyHost() {
 		return nil
 	}
 
