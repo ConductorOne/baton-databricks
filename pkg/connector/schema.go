@@ -322,10 +322,9 @@ func (b *schemaBuilder) pushRoute(
 // errSchemaGone marks a schema Databricks named as missing.
 var errSchemaGone = errors.New("schema no longer exists")
 
-// schemaThrough reads one schema through workspace. It reports errSchemaGone
-// when Databricks names the schema itself missing, which proves nothing on its
-// own, so the caller decides what that absence means. Every other refusal leaves
-// the schema unknown: read as empty, C1 would delete its tables and volumes.
+// schemaThrough reads one schema through workspace. It reports errSchemaGone when
+// Databricks names the schema itself missing, which proves nothing on its own. Every
+// other refusal leaves the schema unknown: read as empty, C1 deletes its children.
 func schemaThrough(
 	ctx context.Context,
 	client *databricks.Client,

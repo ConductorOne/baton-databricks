@@ -68,10 +68,9 @@ func noteRateLimit(annos *annotations.Annotations, rateLimit *v2.RateLimitDescri
 	}
 }
 
-// mergeWriteAnnotations folds a provisioning write's annotations into the ones
-// the reads that routed it already collected. Both carry a RateLimitDescription
-// and the SDK reads the first one it finds, so the write's has to replace the
-// read's rather than queue behind it.
+// mergeWriteAnnotations folds a provisioning write's annotations into the ones the
+// reads that routed it already collected. Both carry a RateLimitDescription and the
+// SDK reads the first one it finds, so the write's has to replace the read's.
 func mergeWriteAnnotations(annos, writeAnnos annotations.Annotations) annotations.Annotations {
 	rateLimit := &v2.RateLimitDescription{}
 	if held, err := writeAnnos.Pick(rateLimit); err == nil && held {

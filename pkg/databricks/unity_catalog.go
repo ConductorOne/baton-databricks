@@ -135,13 +135,9 @@ func (c *Client) ListCatalogs(
 	return res.Catalogs, res.NextPageToken, ratelimitData, nil
 }
 
-// GetVolume (GET /api/2.1/unity-catalog/volumes/{full_name}) reads one volume
-// through workspaceId, which is a deployment name. The permissions endpoint
-// answers a missing volume with the generic RESOURCE_DOES_NOT_EXIST, which an
-// unreachable workspace also answers, so this read is what separates the two:
-// measured on a live tenant it returns 200 for a volume that exists and 404 for
-// one that does not, and it names SCHEMA_DOES_NOT_EXIST when the parent is what
-// is missing.
+// GetVolume (GET /api/2.1/unity-catalog/volumes/{full_name}) reads one volume through
+// workspaceId, which is a deployment name. It is what separates a missing volume from
+// an unreachable workspace, which the permissions endpoint answers alike.
 func (c *Client) GetVolume(
 	ctx context.Context,
 	workspaceId, fullName string,
@@ -173,11 +169,9 @@ func (c *Client) GetVolume(
 	return &res, ratelimitData, nil
 }
 
-// GetTable (GET /api/2.1/unity-catalog/tables/{full_name}) reads one table
-// through workspaceId, which is a deployment name. It answers the two things a
-// write needs and the listing cannot be trusted to still hold: the owner, which
-// decides whether the privilege list is complete, and table_type, which decides
-// which privileges the table takes.
+// GetTable (GET /api/2.1/unity-catalog/tables/{full_name}) reads one table through
+// workspaceId, which is a deployment name. It answers the owner, which decides whether
+// the privilege list is complete, and table_type, which decides the privilege set.
 func (c *Client) GetTable(
 	ctx context.Context,
 	workspaceId, fullName string,
@@ -278,13 +272,8 @@ func (c *Client) ListSchemas(
 }
 
 // GetSchema (GET /api/2.1/unity-catalog/schemas/{full_name}) reads one schema
-// through workspaceId, which is a deployment name. The full name is dotted. It
-// separates the two answers draining ListSchemas runs together: a 404 naming
-// SCHEMA_DOES_NOT_EXIST is Databricks naming the schema missing, and any other
-// refusal, 403 among them, is this workspace not serving it. Which of the two a
-// named 404 is belongs to the caller. An answer that names another schema, or
-// none at all, is refused: its owner would otherwise be read as this schema's,
-// and that owner decides whether a privilege list is complete.
+// through workspaceId, which is a deployment name. The full name is dotted. An answer
+// naming another schema, or none, is refused: its owner would be read as this schema's.
 func (c *Client) GetSchema(
 	ctx context.Context,
 	workspaceId, fullName string,

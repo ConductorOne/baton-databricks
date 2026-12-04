@@ -28,10 +28,9 @@ import (
 // handed only the table, so List writes it down.
 const profileKeySchemaOwner = "schema_owner"
 
-// schemaChildRoute is the workspace a schema's tables or volumes are listed
-// through, carried in the page token so later pages neither re-resolve the route
-// nor prove again that the parent listing is complete. The owners ride along so
-// each resource's profile can carry them. See profileKeySchemaOwner.
+// schemaChildRoute is the workspace a schema's tables or volumes are listed through,
+// carried in the page token so later pages neither re-resolve it nor re-prove the
+// parent listing. The owners ride along for each resource's profile.
 type schemaChildRoute struct {
 	Workspace      string `json:"w"`
 	WorkspaceID    string `json:"i"`
@@ -41,10 +40,9 @@ type schemaChildRoute struct {
 	SchemaOwner    string `json:"s"`
 }
 
-// listSchemaChildren pages one level that hangs from a schema — a table or a
-// volume — through a workspace proved to list every one of them, calling fetch
-// for each page. The owners that proof learns are written onto each resource,
-// so Grants does not run it again.
+// listSchemaChildren pages one level that hangs from a schema, a table or a volume,
+// through a workspace proved to list every one of them, calling fetch per page. The
+// owners that proof learns are written onto each resource, so Grants skips it.
 func listSchemaChildren(
 	ctx context.Context,
 	client *databricks.Client,
@@ -123,14 +121,9 @@ func listSchemaChildren(
 const childListRemedy = "the connector's service principal must own the metastore, the catalog or the schema, " +
 	"or hold ALL_PRIVILEGES on the catalog"
 
-// pushSchemaChildRoute records a workspace that can list every table or volume
-// of the schema, walking the running in-scope workspaces until one serves the
-// catalog, serves the schema and proves the child listing complete. A workspace
-// that answers neither is skipped and the walk goes on. Pushing nothing empties
-// the listing, so that is reserved for a parent every workspace named as gone
-// with none refusing a read; any refusal left standing is an error instead. The
-// workspaces walked are the catalog's own route list, so this cannot end up
-// routing through a set the catalog syncer did not use.
+// pushSchemaChildRoute records a workspace that can list every table or volume of the
+// schema. Pushing nothing empties the listing, so it is reserved for a parent every
+// workspace named gone with none refusing; a standing refusal is an error instead.
 func pushSchemaChildRoute(
 	ctx context.Context,
 	client *databricks.Client,
@@ -166,10 +159,9 @@ func pushSchemaChildRoute(
 		workspace := usable[i]
 		catalog, err := catalogThrough(ctx, client, workspace.DeploymentName, metastoreID, catalogName, annos)
 		if err != nil {
-			// A 404 carrying no code reaches the SDK as NotFound, which it reads as
-			// a warning: the children would be emitted as none and C1 would delete
-			// them. A workspace that does not serve the catalog says nothing about
-			// the schema below it, so the walk goes on instead.
+			// A bare 404 reaches the SDK as a warning, so the children would be emitted as
+			// none and C1 would delete them. A workspace that does not serve the catalog says
+			// nothing about the schema below it, so the walk goes on instead.
 			if errors.Is(err, errCatalogGone) {
 				sawGone = true
 
@@ -423,11 +415,8 @@ func schemaChildGrantsAreTrustworthy(
 	return holdsEffectivePrivilegeOn(ctx, client, trust, securableType, trust.fullName, managePrivilege, annos)
 }
 
-// liveChildRoute rebuilds the route and the owners above a table or a volume
-// from what Databricks reports now. The metastore owner comes from a live
-// listing, the catalog from the recorded workspace when this sync still admits
-// it and otherwise from the first running in-scope workspace that serves it,
-// and the schema from a read through that workspace.
+// liveChildRoute rebuilds the route and the owners above a table or a volume from what
+// Databricks reports now, rather than from the profile an earlier sync wrote.
 func liveChildRoute(
 	ctx context.Context,
 	client *databricks.Client,
@@ -472,12 +461,9 @@ func liveChildRoute(
 	}, nil
 }
 
-// childEntitlementOnLiveRoute rebuilds the entitlement's table or volume from
-// what Databricks reports now: the four owners the trust check short-circuits
-// on — metastore, catalog, schema and the securable itself — ride on the
-// profile, where they can be hours old, so a transfer away from the connector
-// would otherwise let a truncated privilege list decide the write. read is the
-// level's own leaf read, which also answers whether the securable is gone.
+// childEntitlementOnLiveRoute rebuilds the entitlement's table or volume from what
+// Databricks reports now: the four owners the trust check short-circuits on ride on the
+// profile, where they can be hours old. read is the level's own leaf read.
 func childEntitlementOnLiveRoute(
 	ctx context.Context,
 	client *databricks.Client,
@@ -514,11 +500,9 @@ func childEntitlementOnLiveRoute(
 	return copyEntitlement, nil
 }
 
-// schemaChildIsGone settles a 404 that a missing table or volume and a workspace
-// that cannot serve its catalog both answer with. The parent is read first
-// through that same workspace: only a schema it answers 200 for makes the
-// securable's own 404 proof of deletion. Any other answer leaves the absence
-// unproven, which is what keeps C1 from removing what it already has.
+// schemaChildIsGone settles a 404 that a missing table or volume and a workspace that
+// cannot serve its catalog both answer with: only a parent that answers 200 through
+// that same workspace makes the securable's own 404 proof of deletion.
 func schemaChildIsGone(
 	ctx context.Context,
 	client *databricks.Client,

@@ -155,10 +155,8 @@ func tableLevel(privileges []string) securableLevel {
 		trustRemedy:     tableTrustRemedy,
 		permissionsName: tablePermissionsName,
 		trusts:          tableGrantsAreTrustworthy,
-		// Only a code naming the table itself is proof. Dropping a parent does drop
-		// the table with it, but a workspace that cannot serve the catalog answers
-		// with the parent's code too, so those two are settled by reading the parent
-		// and then the table through that same workspace.
+		// Only a code naming the table itself is proof: a workspace that cannot serve the
+		// catalog answers with the parent's code too, so those two are read apart.
 		goneErrorCodes:     []string{errorCodeTableGone},
 		ambiguousGoneCodes: []string{errorCodeSchemaGone, errorCodeCatalogGone},
 		confirmGone:        tableIsGone,
@@ -245,10 +243,9 @@ func isViewLike(tableType string) bool {
 	}
 }
 
-// refreshIsRequestable reports the table types whose grants API accepts REFRESH.
-// The privileges reference lists it on a materialized view, and a streaming table
-// takes it too. On every other type, including one this connector does not name,
-// a held REFRESH is still reported and the grant is not offered.
+// refreshIsRequestable reports the table types whose grants API accepts REFRESH. On
+// every other type, including one this connector does not name, a held REFRESH is
+// still reported and the grant is not offered.
 func refreshIsRequestable(tableType string) bool {
 	switch strings.ToUpper(strings.TrimSpace(tableType)) {
 	case tableTypeMaterializedView, tableTypeStreamingTable:
@@ -258,10 +255,9 @@ func refreshIsRequestable(tableType string) bool {
 	}
 }
 
-// privilegesForTableType returns the set for a known table_type. MANAGED,
-// EXTERNAL and both shallow clones stay on the table set. A foreign table is
-// read-only. Anything else, including a type Databricks adds later, gets the
-// union, so a privilege already held is reported rather than dropped.
+// privilegesForTableType returns the set for a known table_type. A foreign table is
+// read-only. Anything else, including a type added later, gets the union, so a
+// privilege already held is reported rather than dropped.
 func privilegesForTableType(tableType string) []string {
 	if isViewLike(tableType) {
 		return viewPrivileges

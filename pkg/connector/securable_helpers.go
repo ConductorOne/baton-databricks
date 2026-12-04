@@ -559,9 +559,8 @@ func isSecurableGoneSentinel(err error) bool {
 }
 
 // securableIsGone reports whether err proves the securable no longer exists. An
-// unambiguous code settles it alone. A code a missing securable shares with a
-// workspace that cannot serve it is settled by reading the securable, and a read
-// that does not answer leaves the absence unproven rather than assuming it.
+// unambiguous code settles it alone; a code shared with a workspace that cannot serve
+// the securable is settled by reading it, and no answer leaves the absence unproven.
 func securableIsGone(
 	ctx context.Context,
 	client *databricks.Client,

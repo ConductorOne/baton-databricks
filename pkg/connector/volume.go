@@ -56,17 +56,14 @@ var volumeLevel = securableLevel{
 	trustRemedy:     volumeTrustRemedy,
 	permissionsName: volumePermissionsName,
 	trusts:          volumeGrantsAreTrustworthy,
-	// No code names a missing volume: Databricks never returns
-	// VOLUME_DOES_NOT_EXIST, and the generic code and both parent codes all come
-	// back from a workspace that cannot serve the catalog too. None of them is
-	// proof on its own, so every one is confirmed before it is believed.
+	// None of these codes is proof on its own: a workspace that cannot serve the catalog
+	// answers with all three, so every one is confirmed before it is believed.
 	ambiguousGoneCodes: []string{errorCodeGenericGone, errorCodeSchemaGone, errorCodeCatalogGone},
 	confirmGone:        volumeIsGone,
 }
 
-// volumeIsGone confirms the parent schema through the same workspace and then
-// reads the volume itself. The volume endpoint answers 200 while the volume
-// exists, so a 404 from a workspace that has just served the parent is the
+// volumeIsGone confirms the parent schema through the same workspace and then reads
+// the volume itself, so a 404 from a workspace that has just served the parent is the
 // volume being gone rather than one it cannot reach.
 func volumeIsGone(
 	ctx context.Context,
@@ -237,11 +234,9 @@ func (b *volumeBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
-// entitlementOnLiveRoute reads the volume itself after its parents, because its
-// owner is one of the four the trust check short-circuits on. liveChildRoute has
-// just had this workspace serve the catalog and answer 200 for the schema, so a
-// 404 here — generic or naming a parent — is the volume being gone rather than a
-// workspace that cannot route to it.
+// entitlementOnLiveRoute reads the volume itself after its parents, because its owner
+// is one of the four the trust check short-circuits on. liveChildRoute has just had
+// this workspace serve the parents, so a 404 here is the volume being gone.
 func (b *volumeBuilder) entitlementOnLiveRoute(
 	ctx context.Context,
 	entitlement *v2.Entitlement,
