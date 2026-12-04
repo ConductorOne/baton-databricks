@@ -11,6 +11,7 @@ import (
 	"github.com/conductorone/baton-databricks/pkg/databricks"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
+	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -98,6 +99,8 @@ type securableTrust struct {
 	// metastoreOwner is empty on a metastore, whose own owner is in owner.
 	metastoreOwner string
 
+	parentOwner string
+
 	fullName    string
 	workspace   string
 	workspaceID string
@@ -119,17 +122,19 @@ func ensureGrantsAreTrustworthy(
 	owner, _ := rs.GetProfileStringValue(profile, profileKeyOwner)
 	metastoreOwner, _ := rs.GetProfileStringValue(profile, profileKeyMetastoreOwner)
 	workspaceID, _ := rs.GetProfileStringValue(profile, profileKeyWorkspaceID)
+	parentOwner, _ := rs.GetProfileStringValue(profile, profileKeyCatalogOwner)
 
 	trustworthy, err := level.trusts(ctx, client, securableTrust{
 		ownPrincipal:   clientID,
 		owner:          owner,
 		metastoreOwner: metastoreOwner,
+		parentOwner:    parentOwner,
 		fullName:       fullName,
 		workspace:      workspace,
 		workspaceID:    workspaceID,
 	}, annos)
 	if err != nil {
-		return err
+		return trustReadError(level, fullName, workspace, err)
 	}
 	if !trustworthy {
 		return status.Errorf(codes.PermissionDenied,
@@ -140,11 +145,53 @@ func ensureGrantsAreTrustworthy(
 	return nil
 }
 
-// syncGrants emits the privileges held on one securable, plus its owner.
-// The workspace comes off the profile the last List wrote: every Unity Catalog
-// read is addressed to a workspace host, and resolving one here would be an
-// account-plane round trip per securable. newLocal, when set, builds a resolver
-// for the workspace admins alias rows of this page; their grants are immutable.
+// trustReadError classifies the 404 a trust read left for the level. A proven
+// absence reports errSecurableGone; an unproven one is refused, because read as
+// an empty result C1 deletes everything the securable held.
+func trustReadError(level securableLevel, fullName, workspace string, err error) error {
+	if !errors.Is(err, errTrustRead404) {
+		return err
+	}
+	if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
+		return errSecurableGone
+	}
+
+	return refuseUnreadable(fmt.Sprintf(
+		"databricks-connector: cannot read whether every privilege on %s %s is visible through workspace %s",
+		level.noun, fullName, workspace), err)
+}
+
+// staticSecurableOps adds StaticEntitlements to securableOps. The SDK decides a
+// builder offers static entitlements by asserting the interface at runtime, so a
+// builder that embedded securableOps directly would offer them whether or not its
+// resource type declares SkipEntitlements. Only the levels that declare it embed
+// this.
+type staticSecurableOps struct {
+	securableOps
+}
+
+// StaticEntitlements is one permission entitlement per privilege the level grants,
+// plus ownership. The privileges and the noun come from the level.
+func (o staticSecurableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
+	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
+	rv := make([]*v2.Entitlement, 0, len(o.level.privileges)+1)
+	for _, privilege := range o.level.privileges {
+		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
+			grantable,
+			ent.WithDescription(fmt.Sprintf("%s privilege on a %s in Databricks", privilege, o.level.noun)),
+		))
+	}
+
+	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
+		ent.WithDescription(fmt.Sprintf("Owns a %s in Databricks", o.level.noun)),
+	))
+
+	return rv, nil, nil
+}
+
+// syncGrants emits the privileges held on one securable, plus its owner. The
+// workspace comes off the profile the last List wrote, which saves an account-plane
+// round trip per securable. newLocal resolves the immutable admins-alias rows.
 func (o securableOps) syncGrants(
 	ctx context.Context,
 	resource *v2.Resource,
@@ -170,6 +217,12 @@ func (o securableOps) syncGrants(
 	pageToken := attr.PageToken.Token
 	if pageToken == "" && !level.listProvesTrust {
 		if err := ensureGrantsAreTrustworthy(ctx, client, clientID, level, resource, fullName, workspace, &annos); err != nil {
+			// The permissions read below answers a deletion the same way, so failing here
+			// would fail the sync on the earlier of two reads that see it.
+			if isSecurableGoneSentinel(err) {
+				return nil, &rs.SyncOpResults{Annotations: annos}, nil
+			}
+
 			return nil, &rs.SyncOpResults{Annotations: annos}, err
 		}
 	}
@@ -379,7 +432,7 @@ func (c change) updateError(verb string, err error) error {
 
 // grant adds one privilege. Databricks no-ops a PATCH it cannot apply,
 // so the pre-read decides GrantAlreadyExists and the echo is the only proof the
-// change landed.
+// change landed. A securable the trust check proves gone answers NotFound.
 func (o securableOps) grant(
 	ctx context.Context,
 	principal *v2.ResourceId,
@@ -389,6 +442,11 @@ func (o securableOps) grant(
 	annos := annotations.Annotations{}
 	change, err := resolveChange(ctx, client, clientID, level, principal, entitlement, true, &annos)
 	if err != nil {
+		if isSecurableGoneSentinel(err) {
+			return annos, status.Errorf(codes.NotFound, "databricks-connector: %s %s no longer exists",
+				level.noun, entitlement.GetResource().GetId().GetResource())
+		}
+
 		return annos, err
 	}
 
@@ -424,9 +482,9 @@ func (o securableOps) grant(
 	return annos, nil
 }
 
-// revoke removes one privilege. Databricks no-ops a privilege already
-// absent, so the pre-read decides GrantAlreadyRevoked and the echo confirms the
-// removal.
+// revoke removes one privilege. The pre-read decides GrantAlreadyRevoked and the
+// echo confirms the removal. A securable the trust check proves gone reports the
+// grant already revoked rather than an unreadable securable.
 func (o securableOps) revoke(
 	ctx context.Context,
 	principal *v2.ResourceId,
@@ -436,6 +494,12 @@ func (o securableOps) revoke(
 	annos := annotations.Annotations{}
 	change, err := resolveChange(ctx, client, clientID, level, principal, entitlement, false, &annos)
 	if err != nil {
+		if isSecurableGoneSentinel(err) {
+			annos.Update(&v2.GrantAlreadyRevoked{})
+
+			return annos, nil
+		}
+
 		return annos, err
 	}
 
@@ -486,4 +550,10 @@ func (o securableOps) revoke(
 	}
 
 	return annos, nil
+}
+
+// isSecurableGoneSentinel reports whether err is one of the sentinels for a securable
+// named as missing: the shared one a trust read raises, or a per-level one.
+func isSecurableGoneSentinel(err error) bool {
+	return errors.Is(err, errSecurableGone) || errors.Is(err, errCatalogGone) || errors.Is(err, errMetastoreGone)
 }

@@ -15,6 +15,7 @@ sidebarTitle: "Databricks"
 | Groups | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
 | Metastores | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
 | Roles | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Schemas | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
 | Service principals | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
 | Users | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 | Workspaces | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
@@ -50,19 +51,19 @@ The service principal that runs these actions needs the **Account admin** role. 
 The `user_id` value is the user's Databricks account user ID: a string of digits, such as `1234567890123456`. The actions reject usernames, email addresses, and any value that contains a character other than 0-9 with the error "user ID must contain only digits 0-9". An ID that belongs to a group or service principal, or that does not exist, returns a not-found error. Databricks ignores leading zeros, so `0001234567890123456` acts on the same user as `1234567890123456`. Within a C1 automation, C1 fills this value from the target account.
 </Note>
 
-## Metastore and catalog access in C1
+## Metastore, catalog and schema access in C1
 
 The connector syncs Databricks [Unity Catalog](https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges)
-metastores and the catalogs in them as C1 resources. Each privilege Databricks
+metastores, the catalogs in them, and the schemas in those catalogs as C1 resources. Each privilege Databricks
 records on one of them (`CREATE_CATALOG` on a metastore, `USE_CATALOG` or
-`SELECT` on a catalog, and so on) becomes an entitlement in C1, so you can
+`SELECT` on a catalog, `USE_SCHEMA` on a schema, and so on) becomes an entitlement in C1, so you can
 review who holds it, request it, and revoke it for users, groups and service
 principals. A grant held by a group is expandable so C1 can resolve the
 group's members as holders. Ownership is shown as a read-only `owner`
 entitlement — it cannot be granted or revoked through C1.
 
 <Note>
-The Metastores and Catalogs resource types are turned off by default. Turn on the ones you want from the connector's configuration page in C1. Catalogs sync under their metastore, so turn on Metastores as well as Catalogs; turning on Catalogs alone syncs nothing. Both use the same OAuth credentials; no additional configuration fields are needed.
+The Metastores, Catalogs and Schemas resource types are turned off by default. Turn on the ones you want from the connector's configuration page in C1. Catalogs sync under their metastore and schemas under their catalog, so turn on every level above the one you want; a type whose parent type is off syncs nothing. They all use the same OAuth credentials; no additional configuration fields are needed.
 </Note>
 
 <Note>
@@ -72,7 +73,11 @@ The Metastores and Catalogs resource types are turned off by default. Turn on th
 - Metastore privileges held by a workspace's built-in admins group, and that group's members, are shown as read-only grants when the workspace is in the sync scope. The group appears as `admins (<workspace name>)`. C1 can't grant or revoke either, and Databricks doesn't allow a revoked privilege to be granted back to this group. Manage both in Databricks.
 - **MANAGE** and **ALL_PRIVILEGES** are not offered on a metastore, because Databricks rejects both at that level.
 - A catalog is synced when any running workspace in scope attached to its metastore lists it, and the same catalog name is kept once per metastore. A catalog that only excluded workspaces can reach is not synced.
-- The built-in `system` catalog is never synced, and neither is any other catalog Databricks marks as a system catalog, whoever owns it.
+- The built-in `system` catalog is never synced, and neither is any other catalog Databricks marks as a system catalog, whoever owns it. Their schemas are not synced either.
+- `information_schema` is skipped in every catalog.
+- C1 shows the privileges assigned directly on each metastore, catalog and schema. Databricks passes privileges down the hierarchy, but C1 does not show an inherited privilege on the level below: a user with **SELECT** on a catalog has no **SELECT** grant on its schemas in C1.
+- C1 identifies a catalog by its name and a schema by its full name (`<catalog>.<schema>`). When you rename a catalog or schema in Databricks, C1 removes the old resource with its grants and adds a new one. A catalog rename does the same to every schema in it.
+- Revoking **ALL_PRIVILEGES** on a catalog or schema removes every privilege the principal holds directly on it, not only **ALL_PRIVILEGES**: Databricks drops the principal's other direct privileges on that catalog or schema in the same change. The revoke succeeds, and C1 shows those other grants until the next sync.
 - If a catalog becomes unreachable, access requests can fail until the connector can distinguish deletion from a binding or visibility change. Catalog ownership or **MANAGE** alone cannot prove deletion; that check requires the **Metastore Admin**.
 - Unity Catalog tags are not synced.
 </Note>
@@ -216,30 +221,34 @@ There is no scope to pick in the console. The connector requests the `all-apis` 
 Without workspace **Admin** or **Metastore Admin**, the metastore sync fails with a permission error naming the metastore. Databricks shows a caller only the grants it is allowed to see, so reporting that shorter list would make C1 treat the rest as revoked.
 </Warning>
 
-### Let the service principal read catalog privileges
+### Let the service principal read catalogs
 
-Skip this section if you are not syncing catalogs, or if the service principal is already the **Metastore Admin**. Databricks shows a catalog's full privilege list only to the metastore admin, the service principal that owns the catalog itself, or a holder of **MANAGE** on it. The connector matches ownership against the service principal itself, so a catalog owned by a group it belongs to does not count. **Admin** assigned directly to the service principal on a workspace is enough only when the catalog is owned by that workspace's admins group (`_workspace_admins_<workspace>_<workspace id>`).
+Skip this section if you are not syncing catalogs.
 
-Otherwise, grant **MANAGE** and **USE CATALOG** on each catalog you want synced. **MANAGE** alone is not enough: Databricks does not return a catalog at all unless the caller is the metastore admin, owns it, or holds **USE CATALOG** on it, and a catalog it does not return is one C1 removes.
+The service principal itself must own the metastore. The connector matches the owner field against the service principal's own application ID, so a group set as the owner does not match, even when the service principal belongs to that group. Group-owned metastores have not been tested with this connector; make the service principal the owner. The catalog list is complete only for that owner. Any other caller, including a workspace **Admin**, is shown a shorter list, and the sync fails naming the metastore so C1 keeps the catalogs it already has. Owning a catalog, or holding **USE CATALOG** on it, makes that catalog appear; **MANAGE** alone does not. Neither makes the other catalogs appear, and neither proves the list is complete.
 
-<Steps>
-  <Step>
-  In the workspace, open **Catalog Explorer** and open the catalog.
-  </Step>
-  <Step>
-  Select **Permissions**, then click **Grant**.
-  </Step>
-  <Step>
-  Select the service principal, check **MANAGE** and **USE CATALOG**, and confirm.
-  </Step>
-</Steps>
+Granting or revoking a catalog privilege is a separate check, and it does not run as a second failure during sync. The sync already refuses to list catalogs unless the service principal owns the metastore, and that owner can read every privilege on them. Databricks shows a catalog's full privilege list only to the metastore admin, the service principal that owns the catalog itself, or a holder of **MANAGE** on it. The connector matches ownership against the service principal itself, so a catalog owned by a group it belongs to does not count. **Admin** assigned directly to the service principal on a workspace is enough only when the catalog is owned by that workspace's admins group (`_workspace_admins_<workspace>_<workspace id>`).
 
 <Warning>
-For a discovered catalog that is not excluded by the system-catalog rule above, missing these permissions fails the sync naming that catalog. Databricks would otherwise return only the privileges the caller can see, and reporting that short list would make C1 delete the grants it cannot read. Failing keeps what C1 already has.
+A grant or revoke whose caller cannot read the catalog's full privilege list fails naming that catalog. Databricks would otherwise return only the privileges the caller can see, and writing from that short list would change grants the caller cannot read.
 
-The connector asks every running workspace in scope attached to the metastore, so a catalog bound to one of those workspaces is included. A catalog the service principal cannot see on any of them is not, and C1 removes it and its grants.
+The connector asks every running workspace in scope attached to the metastore, so a catalog bound to one of those workspaces is included. A catalog bound only to workspaces the sync excludes is not listed, and C1 removes it and its grants.
 
 If the service principal cannot list catalogs at all through one of those workspaces, the connector cannot tell which catalogs are there, so the sync fails naming the metastore and that workspace instead of removing the catalogs it could not list. Give the service principal **Admin** on that workspace, or leave that workspace out with **Workspaces** or **Exclude Workspaces**.
+
+Either failure stops the whole sync, not only the catalogs. While it lasts, C1 stops receiving updates for users, groups, roles and workspaces as well, and keeps what it already has. Turn **Catalogs** off if you need the rest of the sync to keep running while you fix the permission.
+</Warning>
+
+### Let the service principal list schemas and read their privileges
+
+Schemas sync under their catalog and metastore, so the service principal itself must own the metastore, as described in [Let the service principal read catalogs](#let-the-service-principal-read-catalogs). Workspace **Admin**, or **MANAGE** and **USE CATALOG** on a catalog, does not replace that: the sync fails at catalog listing before the connector reads any schema.
+
+Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema privileges from C1. The metastore owner already lists every schema and reads who holds what on each one.
+
+To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
+
+<Warning>
+A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed.
 </Warning>
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
@@ -325,8 +334,8 @@ To complete this task, you'll need:
   <Step>
   Optionally, narrow what the connector syncs:
 
-    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores and catalogs sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
-    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore or catalog that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
+    - **Workspaces**: limit the sync to these workspaces, by workspace name, deployment name, or numeric workspace ID. This also scopes which metastores, catalogs and schemas sync: only those a listed workspace reaches are synced, so narrowing the list removes the others and their grants from C1.
+    - **Exclude Workspaces**: workspaces to leave out of the sync, by workspace name, deployment name, or numeric workspace ID. A metastore, catalog or schema that only excluded workspaces reach is not synced either, and C1 removes it and its grants.
 
   Fill in **Workspaces** or **Exclude Workspaces**, not both.
   </Step>
@@ -431,7 +440,7 @@ stringData:
 
   # Optional: limit the sync to specific workspaces
   # (workspace name, deployment name, or numeric ID).
-  # Also scopes which metastores sync: narrowing it removes metastores that no listed workspace is attached to.
+  # Also scopes which metastores, catalogs and schemas sync: narrowing it removes metastores that no listed workspace is attached to, with their catalogs and schemas.
   # Mutually exclusive with BATON_DATABRICKS_EXCLUDE_WORKSPACES — set one or the other, never both.
   # BATON_WORKSPACES: <workspace-a,workspace-b>
 

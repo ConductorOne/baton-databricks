@@ -15,7 +15,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
 	"github.com/conductorone/baton-sdk/pkg/session"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
@@ -41,7 +40,8 @@ const (
 	errorCodeMetastoreGone = "METASTORE_DOES_NOT_EXIST"
 
 	// systemCatalog is the built-in catalog Databricks puts in every metastore.
-	// It is excluded independently of the connector's ownership.
+	// samples is the other one; both are SYSTEM_CATALOG. Both are excluded
+	// independently of the connector's ownership.
 	systemCatalog = "system"
 
 	// workspaceAdminsGroupPrefix starts the name of the system group Databricks
@@ -66,6 +66,11 @@ const (
 	// tells the operator.
 	catalogTrustRemedy = "the connector's service principal must own the metastore or the catalog, hold MANAGE on the catalog, " +
 		"or be assigned Admin directly on the workspace whose admins group owns it"
+
+	// catalogListRemedy is what a refusal to report a partial catalog list
+	// tells the operator. Workspace Admin is not enough, and neither is a group
+	// named as the owner.
+	catalogListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
 )
 
 // catalogPrivileges is the widest privilege set in Unity Catalog: BROWSE,
@@ -121,13 +126,16 @@ var catalogLevel = securableLevel{
 var errCatalogGone = errors.New("catalog no longer exists")
 
 type catalogBuilder struct {
-	securableOps
+	staticSecurableOps
 	// workspaces is the configured allowlist, empty when none was given.
 	workspaces map[string]struct{}
 }
 
 func newCatalogBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *catalogBuilder {
-	return &catalogBuilder{securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: catalogLevel}, workspaces: workspaces}
+	return &catalogBuilder{
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: catalogLevel}},
+		workspaces:         workspaces,
+	}
 }
 
 func (b *catalogBuilder) ResourceType(_ context.Context) *v2.ResourceType {
@@ -187,7 +195,10 @@ func catalogResource(
 		nil,
 		rs.WithResourceProfile(profile),
 		rs.WithParentResourceID(parent),
-		rs.WithAnnotation(&v2.RawId{Id: resourceID}),
+		rs.WithAnnotation(
+			&v2.ChildResourceType{ResourceTypeId: schemaResourceType.Id},
+			&v2.RawId{Id: resourceID},
+		),
 	)
 }
 
@@ -201,8 +212,9 @@ type catalogRoute struct {
 	MetastoreOwner string `json:"o"`
 }
 
-// List reads a metastore's catalogs through every running in-scope workspace.
-// A catalog bound to only one of them is absent from the others.
+// List reads a metastore's catalogs through every running in-scope workspace,
+// because a catalog bound to one of them is absent from the others. A caller that
+// does not own the metastore is refused before any catalog is emitted.
 func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if parentResourceID.GetResourceType() != metastoreResourceType.Id {
 		return nil, nil, nil
@@ -216,9 +228,16 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 	}
 
 	ctx = context.WithValue(ctx, syncSessionKey{}, attr.Session)
-	routes, err := b.catalogRoutes(ctx, metastoreID, attr.Session, &annos)
+	routes, err := catalogRoutes(ctx, b.client, b.workspaces, metastoreID, attr.Session, &annos)
 	if err != nil {
 		return nil, &rs.SyncOpResults{Annotations: annos}, err
+	}
+	if len(routes) > 0 && !ownsPrincipal(b.clientID, routes[0].MetastoreOwner) {
+		return nil, &rs.SyncOpResults{Annotations: annos}, status.Errorf(codes.PermissionDenied,
+			"databricks-connector: cannot list every catalog of metastore %s, "+
+				"and Databricks answers a partial catalog list with 200, "+
+				"so reporting it would revoke the catalogs ConductorOne cannot see; %s",
+			metastoreID, catalogListRemedy)
 	}
 	if bag.Current() == nil {
 		// The bag is a stack, so the routes go in backward to come out in order.
@@ -253,30 +272,10 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 			continue
 		}
 
-		// A partial privilege list is indistinguishable from an empty one, and
-		// leaving the catalog out is not the safe half: ConductorOne deletes every
-		// resource a sync stops emitting, so the catalog, its grants, and its
-		// schemas, tables and volumes all go. The sync stops instead and keeps them.
-		trustworthy, err := catalogGrantsAreTrustworthy(ctx, b.client, securableTrust{
-			ownPrincipal:   b.clientID,
-			owner:          catalog.Owner,
-			metastoreOwner: route.MetastoreOwner,
-			fullName:       catalog.Name,
-			workspace:      route.Workspace,
-			workspaceID:    route.WorkspaceID,
-		}, &annos)
-		if err != nil {
-			if errors.Is(err, errCatalogGone) {
-				continue
-			}
-			return nil, &rs.SyncOpResults{Annotations: annos}, err
-		}
-		if !trustworthy {
-			return nil, &rs.SyncOpResults{Annotations: annos}, status.Errorf(codes.PermissionDenied,
-				"databricks-connector: cannot read every privilege on catalog %s through workspace %s; %s",
-				catalog.Name, route.Workspace, catalogTrustRemedy)
-		}
-
+		// The refusal above returns unless the caller owns the metastore, so a
+		// per-catalog trust check here could only pass. Writes still run it, on a
+		// route this listing did not build; catalogLevel.listProvesTrust tells
+		// Grants that this refusal already covered it.
 		built, err := catalogResource(&catalog, metastoreID, parentResourceID, route)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf(
@@ -300,7 +299,14 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 
 // catalogRoutes reuses the metastore's routes from this sync. A targeted sync
 // without a metastore List resolves them live and remembers the result.
-func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, store sessions.SessionStore, annos *annotations.Annotations) ([]catalogRoute, error) {
+func catalogRoutes(
+	ctx context.Context,
+	client *databricks.Client,
+	workspaces map[string]struct{},
+	metastoreID string,
+	store sessions.SessionStore,
+	annos *annotations.Annotations,
+) ([]catalogRoute, error) {
 	key := catalogRoutesKey(metastoreID)
 	routes, found, err := session.GetJSON[[]catalogRoute](ctx, store, key)
 	if err != nil {
@@ -309,7 +315,7 @@ func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, 
 	if found {
 		return routes, nil
 	}
-	routes, err = b.resolveCatalogRoutes(ctx, metastoreID, annos)
+	routes, err = resolveCatalogRoutes(ctx, client, workspaces, metastoreID, annos)
 	if err != nil {
 		return nil, err
 	}
@@ -319,12 +325,18 @@ func (b *catalogBuilder) catalogRoutes(ctx context.Context, metastoreID string, 
 	return routes, nil
 }
 
-func (b *catalogBuilder) resolveCatalogRoutes(ctx context.Context, metastoreID string, annos *annotations.Annotations) ([]catalogRoute, error) {
-	scope, err := scopedWorkspaces(ctx, b.client, b.workspaces, annos)
+func resolveCatalogRoutes(
+	ctx context.Context,
+	client *databricks.Client,
+	workspaces map[string]struct{},
+	metastoreID string,
+	annos *annotations.Annotations,
+) ([]catalogRoute, error) {
+	scope, err := scopedWorkspaces(ctx, client, workspaces, annos)
 	if err != nil {
 		return nil, err
 	}
-	usable, pending, err := scope.attached(ctx, b.client, metastoreID, annos)
+	usable, pending, err := scope.attached(ctx, client, metastoreID, annos)
 	if errors.Is(err, errMetastoreGone) {
 		return nil, nil
 	}
@@ -337,7 +349,7 @@ func (b *catalogBuilder) resolveCatalogRoutes(ctx context.Context, metastoreID s
 		}
 		return nil, nil
 	}
-	owner, err := metastoreOwner(ctx, b.client, metastoreID, annos)
+	owner, err := metastoreOwner(ctx, client, metastoreID, annos)
 	if errors.Is(err, errMetastoreGone) {
 		return nil, nil
 	}
@@ -429,23 +441,6 @@ func catalogListingError(metastoreID, workspace string, err error) error {
 		metastoreID, workspace, err)
 }
 
-func (b *catalogBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(catalogPrivileges)+1)
-	for _, privilege := range catalogPrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a catalog in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a catalog in Databricks"),
-	))
-
-	return rv, nil, nil
-}
-
 func (b *catalogBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	return nil, nil, nil
 }
@@ -473,7 +468,9 @@ func catalogGrantsAreTrustworthy(
 		}
 	}
 
-	return holdsCatalogManage(ctx, client, trust, annos)
+	// The 404 goes up carrying errTrustRead404: ensureGrantsAreTrustworthy is the
+	// only caller and it classifies, so classifying here would wrap it twice.
+	return holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, managePrivilege, annos)
 }
 
 func catalogAdminWorkspaceID(owner string) (string, bool) {
@@ -490,61 +487,6 @@ func catalogAdminWorkspaceID(owner string) (string, bool) {
 	}
 
 	return id, true
-}
-
-// holdsCatalogManage asks the permissions endpoint for the connector's own
-// effective privileges on the catalog. The principal filter is effective, not
-// literal: a row can be the MANAGE a group holds and this principal inherits, so
-// only the privileges are read and never the principal field. The read bypasses
-// the cache, because a remembered page would decide this call with the access of
-// an earlier one.
-//
-// ALL_PRIVILEGES is not enough. Databricks leaves MANAGE out of it, so its holder
-// still reads a partial list.
-// https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges
-func holdsCatalogManage(
-	ctx context.Context,
-	client *databricks.Client,
-	trust securableTrust,
-	annos *annotations.Annotations,
-) (bool, error) {
-	if trust.ownPrincipal == "" || trust.workspace == "" {
-		return false, nil
-	}
-
-	var manages bool
-	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, databricks.SecurableCatalog, trust.fullName, trust.ownPrincipal,
-		func(page []databricks.PrivilegeAssignment) (bool, error) {
-			for _, assignment := range page {
-				if slices.Contains(assignment.Privileges, privilegeManage) {
-					manages = true
-
-					return true, nil
-				}
-			}
-
-			return false, nil
-		})
-	noteRateLimit(annos, rateLimit)
-	if err != nil {
-		if databricks.IsSecurableGone(err, errorCodeCatalogGone) {
-			return false, errCatalogGone
-		}
-		if apiStatus(err) == http.StatusNotFound {
-			return false, refuseUnreadable(
-				fmt.Sprintf("databricks-connector: failed to read the connector's own privileges on catalog %s", trust.fullName), err)
-		}
-		if !deniesTrust(err) {
-			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on catalog %s: %w", trust.fullName, err)
-		}
-		ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own privileges on the catalog cannot be read, so MANAGE stays unproven",
-			zap.String("catalog", trust.fullName),
-			zap.Error(err))
-
-		return false, nil
-	}
-
-	return manages, nil
 }
 
 func (b *catalogBuilder) Grants(ctx context.Context, resource *v2.Resource, attr rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
@@ -581,12 +523,7 @@ func (b *catalogBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotat
 	return b.revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 }
 
-// entitlementOnLiveRoute returns the entitlement addressed at a workspace. The
-// workspace an earlier sync wrote on the profile is tried first, with one catalog
-// read and no account listing: that read answers what the two listings were asked
-// for, since a workspace that returns this metastore's catalog is by construction
-// running and still serving it. The listings run only when the profile names no
-// workspace, this sync no longer admits it, or it no longer serves the catalog.
+// entitlementOnLiveRoute returns the entitlement addressed at a workspace.
 func (b *catalogBuilder) entitlementOnLiveRoute(
 	ctx context.Context,
 	entitlement *v2.Entitlement,
@@ -605,14 +542,33 @@ func (b *catalogBuilder) entitlementOnLiveRoute(
 		return nil, err
 	}
 
+	route, catalog, err := liveCatalogRoute(ctx, b.client, b.clientID, b.workspaces, resource, metastoreID, catalogName, owner,
+		fmt.Sprintf("to prove whether catalog %s was deleted", catalogName), annos)
+	if err != nil {
+		return nil, err
+	}
+
+	return routedEntitlement(entitlement, catalog, metastoreID, route)
+}
+
+// liveCatalogRoute picks the workspace a write to a catalog goes through: the one
+// an earlier sync wrote on the profile while it still serves the catalog, otherwise
+// a listing walk. noRoute words the no-workspace error for the calling level.
+func liveCatalogRoute(
+	ctx context.Context,
+	client *databricks.Client,
+	clientID string,
+	workspaces map[string]struct{},
+	resource *v2.Resource,
+	metastoreID, catalogName, metastoreOwner, noRoute string,
+	annos *annotations.Annotations,
+) (catalogRoute, *databricks.Catalog, error) {
 	var probe catalogProbe
-	if route, ok := b.profileRoute(resource, owner); ok {
-		catalog, err := catalogThrough(ctx, b.client, route.Workspace, metastoreID, catalogName, annos)
-		// This read is an optimization, so no answer it gives is fatal: a catalog
-		// absent from this one workspace is not absent from the metastore, a refusal
-		// here is not a refusal everywhere, and a workspace that has stopped serving
-		// is what the walk exists to route around. Anything short of the catalog
-		// falls through, and only the walk's own errors reach the caller.
+	if route, ok := profileCatalogRoute(client, workspaces, resource, metastoreOwner); ok {
+		catalog, err := catalogThrough(ctx, client, route.Workspace, metastoreID, catalogName, annos)
+		// This read is an optimization, so no answer it gives is fatal: absent or
+		// refused here is neither absent nor refused everywhere. Anything short of
+		// the catalog falls through to the walk.
 		switch {
 		case err == nil:
 		case errors.Is(err, errCatalogGone):
@@ -626,71 +582,74 @@ func (b *catalogBuilder) entitlementOnLiveRoute(
 		// that owns it. An answer that omits the id proves nothing, so it falls
 		// through to the walk and is read again there, where the listings ran.
 		case catalog != nil && catalog.MetastoreID == metastoreID:
-			return routedEntitlement(entitlement, catalog, metastoreID, route)
+			return route, catalog, nil
 		case catalog != nil:
 		case err == nil:
 			probe = catalogProbe{workspace: route.Workspace}
 		}
 	}
 
-	scope, err := scopedWorkspaces(ctx, b.client, b.workspaces, annos)
+	scope, err := scopedWorkspaces(ctx, client, workspaces, annos)
 	if err != nil {
-		return nil, err
+		return catalogRoute{}, nil, err
 	}
-	usable, _, err := scope.attached(ctx, b.client, metastoreID, annos)
+	usable, _, err := scope.attached(ctx, client, metastoreID, annos)
 	if err != nil {
-		return nil, assignmentListError(metastoreID, err)
+		return catalogRoute{}, nil, assignmentListError(metastoreID, err)
 	}
 	if len(usable) == 0 {
-		return nil, status.Errorf(codes.FailedPrecondition,
-			"databricks-connector: metastore %s has no running workspace in sync scope to prove whether catalog %s was deleted",
-			metastoreID, catalogName)
+		return catalogRoute{}, nil, status.Errorf(codes.FailedPrecondition,
+			"databricks-connector: metastore %s has no running workspace in sync scope %s", metastoreID, noRoute)
 	}
 
-	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, probe, annos)
+	workspace, catalog, err := workspaceForCatalog(ctx, client, metastoreID, catalogName, usable, probe, annos)
 	if err != nil {
 		if errors.Is(err, errCatalogGone) {
-			return nil, b.confirmCatalogGone(ctx, metastoreID, catalogName, usable[0].DeploymentName, owner, annos)
+			return catalogRoute{}, nil, confirmCatalogGone(ctx, client, clientID, metastoreID, catalogName, usable[0].DeploymentName, metastoreOwner, annos)
 		}
-		return nil, err
+
+		return catalogRoute{}, nil, err
 	}
 
-	return routedEntitlement(entitlement, catalog, metastoreID, catalogRoute{
+	return catalogRoute{
 		Workspace:      workspace.DeploymentName,
 		WorkspaceID:    strconv.Itoa(workspace.ID),
 		WorkspaceName:  workspace.Name,
-		MetastoreOwner: owner,
-	})
+		MetastoreOwner: metastoreOwner,
+	}, catalog, nil
 }
 
-// catalogProbe is the outcome of the one read entitlementOnLiveRoute makes
-// through the profile workspace. The walk carries it so that workspace is not
-// read a second time and its answer still counts toward "gone everywhere".
-// A zero value means nothing was read and the walk reads every workspace.
+// catalogProbe carries the read liveCatalogRoute already made, so the walk does
+// not repeat that workspace while its answer still counts toward "gone
+// everywhere". A zero value means the walk reads every workspace.
 type catalogProbe struct {
 	workspace string
 	gone      bool
 	deny      error
 }
 
-// profileRoute is the route an earlier sync wrote, when this sync still admits
-// that workspace. The profile carries the three identifiers the configuration
-// matches on, so the allowlist and the exclude set are both answered here without
-// reading the account's workspaces or the metastore's assignments.
-func (b *catalogBuilder) profileRoute(resource *v2.Resource, owner string) (catalogRoute, bool) {
+// profileCatalogRoute is the route an earlier sync wrote, when this sync still
+// admits that workspace. The profile carries the identifiers the allowlist and the
+// exclude set match on, so neither needs an account read.
+func profileCatalogRoute(
+	client *databricks.Client,
+	workspaces map[string]struct{},
+	resource *v2.Resource,
+	metastoreOwner string,
+) (catalogRoute, bool) {
 	profile := rs.GetProfile(resource)
-	route := catalogRoute{MetastoreOwner: owner}
+	route := catalogRoute{MetastoreOwner: metastoreOwner}
 	route.Workspace, _ = rs.GetProfileStringValue(profile, profileKeyWorkspace)
 	route.WorkspaceID, _ = rs.GetProfileStringValue(profile, profileKeyWorkspaceID)
 	route.WorkspaceName, _ = rs.GetProfileStringValue(profile, profileKeyWorkspaceName)
 	if route.Workspace == "" {
 		return catalogRoute{}, false
 	}
-	if b.client.IsWorkspaceExcluded(route.WorkspaceName, route.Workspace, route.WorkspaceID) {
+	if client.IsWorkspaceExcluded(route.WorkspaceName, route.Workspace, route.WorkspaceID) {
 		return catalogRoute{}, false
 	}
-	if len(b.workspaces) > 0 {
-		if _, ok := matchConfiguredWorkspace(b.workspaces, route.Workspace, route.WorkspaceName, route.WorkspaceID); !ok {
+	if len(workspaces) > 0 {
+		if _, ok := matchConfiguredWorkspace(workspaces, route.Workspace, route.WorkspaceName, route.WorkspaceID); !ok {
 			return catalogRoute{}, false
 		}
 	}
@@ -710,19 +669,32 @@ func routedEntitlement(
 		return nil, err
 	}
 
-	copyEntitlement := proto.Clone(entitlement).(*v2.Entitlement)
+	return entitlementOnResource(entitlement, routed)
+}
+
+// entitlementOnResource returns the entitlement addressed at the securable as it
+// was just read, leaving the caller's copy untouched.
+func entitlementOnResource(entitlement *v2.Entitlement, routed *v2.Resource) (*v2.Entitlement, error) {
+	copyEntitlement, ok := proto.Clone(entitlement).(*v2.Entitlement)
+	if !ok {
+		return nil, status.Error(codes.Internal, "databricks-connector: cannot copy the entitlement")
+	}
 	copyEntitlement.Resource = routed
 
 	return copyEntitlement, nil
 }
 
-func (b *catalogBuilder) confirmCatalogGone(
+// confirmCatalogGone turns "no workspace in scope lists the catalog" into proof of
+// deletion. Only the metastore owner can get it, through the unbound listing.
+func confirmCatalogGone(
 	ctx context.Context,
+	client *databricks.Client,
+	clientID string,
 	metastoreID, catalogName, workspace, metastoreOwner string,
 	annos *annotations.Annotations,
 ) error {
 	ctx = databricks.WithoutCache(ctx)
-	if !ownsPrincipal(b.clientID, metastoreOwner) || workspace == "" {
+	if !ownsPrincipal(clientID, metastoreOwner) || workspace == "" {
 		return status.Errorf(codes.FailedPrecondition,
 			"databricks-connector: cannot prove whether catalog %s of metastore %s was deleted; the metastore owner must list it with include_unbound=true",
 			catalogName, metastoreID)
@@ -730,7 +702,7 @@ func (b *catalogBuilder) confirmCatalogGone(
 
 	pageToken := ""
 	for {
-		catalogs, next, rateLimit, err := b.client.ListCatalogs(ctx, workspace, pageToken, ResourcesPageSize, true)
+		catalogs, next, rateLimit, err := client.ListCatalogs(ctx, workspace, pageToken, ResourcesPageSize, true)
 		noteRateLimit(annos, rateLimit)
 		if err != nil {
 			msg := fmt.Sprintf("databricks-connector: cannot prove whether catalog %s of metastore %s was deleted with include_unbound=true",
