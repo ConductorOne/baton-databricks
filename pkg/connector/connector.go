@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/conductorone/baton-databricks/pkg/config"
@@ -13,9 +16,11 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/cli"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/field"
+	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
+	"google.golang.org/grpc/codes"
 )
 
 type Databricks struct {
@@ -176,6 +181,16 @@ func New(
 	}, nil
 }
 
+const envAllowAnyHost = "BATON_DATABRICKS_ALLOW_ANY_HOST"
+
+// allowAnyHost reads the bypass once for both host checks, so neither can drift
+// from the other. ParseBool is what decides: an operator who exports 0 or false
+// means off, and a bare non-empty test would read either as on.
+func allowAnyHost() bool {
+	allow, err := strconv.ParseBool(os.Getenv(envAllowAnyHost))
+	return err == nil && allow
+}
+
 // NewConnector returns a new connector builder from a configuration struct.
 func NewConnector(ctx context.Context, cfg *config.Databricks, opts *cli.ConnectorOpts) (connectorbuilder.ConnectorBuilderV2, []connectorbuilder.Opt, error) {
 	// The auth method decides which fields are required. Validating without it
@@ -190,17 +205,23 @@ func NewConnector(ctx context.Context, cfg *config.Databricks, opts *cli.Connect
 		return nil, nil, err
 	}
 
-	accountHostname := getAccountHostname(cfg, cfg.Hostname)
+	hostname, accountHostname, err := resolveHosts(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("databricks-connector: %w", err)
+	}
+	if err := validateBaseURL(cfg.BaseUrl); err != nil {
+		return nil, nil, fmt.Errorf("databricks-connector: %w", err)
+	}
 	// Without the runtime's token source there is no JWT to exchange, and falling
 	// through to the client secret would fail later with a misleading error.
 	if authMethod == config.WorkloadIdentityC1AuthMethod && tokenSource == nil {
 		return nil, nil, fmt.Errorf("databricks-connector: auth method %q requires a ConductorOne-hosted runtime", authMethod)
 	}
-	auth := prepareClientAuth(cfg, authMethod, tokenSource)
+	auth := prepareClientAuth(cfg, authMethod, tokenSource, accountHostname)
 
 	cb, err := New(
 		ctx,
-		cfg.Hostname,
+		hostname,
 		accountHostname,
 		cfg.AccountId,
 		cfg.BaseUrl,
@@ -219,10 +240,9 @@ func NewConnector(ctx context.Context, cfg *config.Databricks, opts *cli.Connect
 // prepareClientAuth follows the selected auth method, not whichever field
 // happens to be set: a token file left over from another deployment must not
 // silently replace the credential the operator chose.
-func prepareClientAuth(cfg *config.Databricks, authMethod string, tokenSource oauth2.TokenSource) databricks.Auth {
+func prepareClientAuth(cfg *config.Databricks, authMethod string, tokenSource oauth2.TokenSource, accountHostname string) databricks.Auth {
 	accountID := cfg.AccountId
 	databricksClientId := cfg.DatabricksClientId
-	accountHostname := getAccountHostname(cfg, cfg.Hostname)
 
 	if authMethod == config.WorkloadIdentityFileAuthMethod {
 		return databricks.NewTokenFederation(
@@ -250,10 +270,48 @@ func prepareClientAuth(cfg *config.Databricks, authMethod string, tokenSource oa
 	)
 }
 
-// getAccountHostname returns the account hostname from config if set, otherwise calculates it from hostname.
-func getAccountHostname(cfg *config.Databricks, hostname string) string {
-	if cfg.AccountHostname != "" {
-		return cfg.AccountHostname
+func resolveHosts(cfg *config.Databricks) (string, string, error) {
+	// Environment variable, not a config field: a served config can set any field.
+	if allowAnyHost() {
+		accountHostname := cfg.AccountHostname
+		if accountHostname == "" {
+			accountHostname = databricks.GetAccountHostname(cfg.Hostname)
+		}
+
+		return cfg.Hostname, accountHostname, nil
 	}
-	return databricks.GetAccountHostname(hostname)
+
+	hostname, err := databricks.ValidateHostname("hostname", cfg.Hostname)
+	if err != nil {
+		return "", "", err
+	}
+
+	if cfg.AccountHostname == "" {
+		return hostname, databricks.GetAccountHostname(hostname), nil
+	}
+
+	accountHostname, err := databricks.ValidateAccountHostname(cfg.AccountHostname)
+	if err != nil {
+		return "", "", err
+	}
+
+	return hostname, accountHostname, nil
+}
+
+// base-url replaces the workspace host, so it takes the same domain check.
+// The test-server env var is the only bypass, matching hostname.
+func validateBaseURL(raw string) error {
+	if raw == "" || allowAnyHost() {
+		return nil
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return uhttp.WrapErrors(codes.InvalidArgument,
+			fmt.Sprintf("base-url %q: expected an absolute URL whose host is a Databricks domain", raw),
+			fmt.Errorf("base-url is not an absolute URL"))
+	}
+
+	_, err = databricks.ValidateHostname("base-url", u.Hostname())
+	return err
 }

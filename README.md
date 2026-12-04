@@ -285,7 +285,7 @@ Available Commands:
   help               Help about any command
 
 Flags:
-      --account-hostname string                          The hostname used to connect to the Databricks account API. If not set, it will be calculated from the hostname field. ($BATON_ACCOUNT_HOSTNAME)
+      --account-hostname string                          Account console host. If set, it must start with accounts. or accounts-dod. and be a Databricks host, for example accounts.cloud.databricks.com. Leave it empty to derive it from hostname. ($BATON_ACCOUNT_HOSTNAME)
       --account-id string                                required: The Databricks account ID used to connect to the Databricks Account and Workspace API ($BATON_ACCOUNT_ID)
       --auth-method string                               ($BATON_AUTH_METHOD)
       --client-id string                                 The client ID used to authenticate with ConductorOne ($BATON_CLIENT_ID)
@@ -301,7 +301,7 @@ Flags:
       --health-check                                     Enable the HTTP health check endpoint ($BATON_HEALTH_CHECK)
       --health-check-port int                            Port for the HTTP health check endpoint ($BATON_HEALTH_CHECK_PORT) (default 8081)
   -h, --help                                             help for baton-databricks
-      --hostname string                                  The Databricks hostname used to connect to the Databricks API ($BATON_HOSTNAME) (default "cloud.databricks.com")
+      --hostname string                                  Cloud suffix a workspace deployment name is appended to, for example cloud.databricks.com or azuredatabricks.net. Not a full workspace URL ($BATON_HOSTNAME) (default "cloud.databricks.com")
       --http-timeout-seconds int                         HTTP client timeout in seconds (max 1800) ($BATON_HTTP_TIMEOUT_SECONDS) (default 300)
       --keep-previous-sync-c1z                           Keep the previously synced c1z on disk to enable ETag replay across service-mode syncs (requires a connector that supports ETag replay; costs one c1z of local disk) ($BATON_KEEP_PREVIOUS_SYNC_C1Z)
       --log-format string                                The output format for logs: json, console ($BATON_LOG_FORMAT) (default "json")

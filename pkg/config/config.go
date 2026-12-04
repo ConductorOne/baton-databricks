@@ -62,12 +62,15 @@ var (
 	)
 	AccountHostnameField = field.StringField(
 		"account-hostname",
-		field.WithDescription("The hostname used to connect to the Databricks account API. If not set, it will be calculated from the hostname field."),
+		field.WithDescription("Account console host. If set, it must start with accounts. or accounts-dod. "+
+			"and be a Databricks host, for example accounts.cloud.databricks.com. "+
+			"Leave it empty to derive it from hostname."),
 		field.WithDisplayName("Account Hostname"),
 	)
 	HostnameField = field.StringField(
 		"hostname",
-		field.WithDescription("The Databricks hostname used to connect to the Databricks API"),
+		field.WithDescription("Cloud suffix a workspace deployment name is appended to, "+
+			"for example cloud.databricks.com or azuredatabricks.net. Not a full workspace URL"),
 		field.WithDefaultValue("cloud.databricks.com"),
 		field.WithDisplayName("Hostname"),
 	)

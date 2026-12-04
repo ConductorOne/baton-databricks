@@ -8,23 +8,32 @@ import (
 
 // Regression for CXH-2165: with account-hostname unset the Azure/GCP hostname
 // calculation must run. A non-empty field default here silently masks it.
-func TestGetAccountHostname(t *testing.T) {
+func TestResolveHosts(t *testing.T) {
+	// The bypass skips the whole hostname calculation, so a dev shell that
+	// exports it would make every case below pass without running the code
+	// this test is about.
+	t.Setenv(envAllowAnyHost, "")
+
 	cases := []struct {
 		name            string
 		accountHostname string
 		hostname        string
 		want            string
 	}{
-		{"explicit override honored", "accounts.custom.example.com", "cloud.databricks.com", "accounts.custom.example.com"},
+		{"explicit override honored", "accounts.custom.databricks.com", "cloud.databricks.com", "accounts.custom.databricks.com"},
 		{"unset azure calculates", "", "myorg.azuredatabricks.net", "accounts.azuredatabricks.net"},
 		{"unset gcp calculates", "", "myorg.gcp.databricks.com", "accounts.gcp.databricks.com"},
 		{"unset aws calculates", "", "cloud.databricks.com", "accounts.cloud.databricks.com"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &config.Databricks{AccountHostname: tc.accountHostname}
-			if got := getAccountHostname(cfg, tc.hostname); got != tc.want {
-				t.Errorf("getAccountHostname() = %q, want %q", got, tc.want)
+			cfg := &config.Databricks{AccountHostname: tc.accountHostname, Hostname: tc.hostname}
+			_, got, err := resolveHosts(cfg)
+			if err != nil {
+				t.Fatalf("resolveHosts() error = %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveHosts() = %q, want %q", got, tc.want)
 			}
 		})
 	}
