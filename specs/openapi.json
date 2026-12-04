@@ -332,7 +332,7 @@
               }
             }
           },
-          "description": "The connector sends exactly one operation per write: `{\"op\":\"replace\",\"path\":\"active\",\"value\":<bool>}` or `{\"op\":\"add\"|\"remove\",\"path\":\"roles[value eq <role>]\",\"value\":<permission-name>}`. `SetUserActive` and `PatchUser` reject a non-numeric `id` before any request."
+          "description": "The connector sends exactly one operation per write: `{\"op\":\"replace\",\"path\":\"active\",\"value\":<bool>}`, an add `{\"op\":\"add\",\"path\":\"roles\",\"value\":[{\"value\":\"<permission-name>\"}]}`, or a remove `{\"op\":\"remove\",\"path\":\"roles[value eq \\\"<permission-name>\\\"]\"}` with no value (account groups keep roles in the `roles` attribute). `SetUserActive` and `PatchUser` reject a non-numeric `id` before any request."
         },
         "responses": {
           "200": {
@@ -1303,7 +1303,7 @@
 "description": "Backs the role grant/revoke writes for workspace users (`Client.PatchUser` called from `roleBuilder.Grant` / `roleBuilder.Revoke` in `pkg/connector/roles.go`), each write a single add/remove SCIM PATCH operation on the roles/entitlements attribute. Idempotent; no preflight GET.",
         "externalDocs": {
           "description": "Databricks API reference",
-          "url": "https://docs.databricks.com/api/workspace/users-patch"
+          "url": "https://docs.databricks.com/api/scim/v1/workspace-user#patchuser"
         },
         "x-source": {
           "client": [
@@ -1327,7 +1327,7 @@
               }
             }
           },
-          "description": "The connector sends exactly one operation per write: `{\"op\":\"add\"|\"remove\",\"path\":\"roles[value eq <role>]\",\"value\":<permission-name>}`. `PatchUser` rejects a non-numeric `id` before any request."
+          "description": "The connector sends exactly one operation per write: an add `{\"op\":\"add\",\"path\":\"entitlements\",\"value\":[{\"value\":\"<permission-name>\"}]}` or a remove `{\"op\":\"remove\",\"path\":\"entitlements[value eq \\\"<permission-name>\\\"]\"}` with no value (workspace groups keep roles in the `entitlements` attribute). `PatchUser` rejects a non-numeric `id` before any request."
         },
         "responses": {
           "204": {

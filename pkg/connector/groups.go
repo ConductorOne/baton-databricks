@@ -394,7 +394,7 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 	// list would pin the pre-grant state and misreport "already has the entitlement".
 	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
-		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	principalID, err := preparePrincipalId(ctx, g.client, workspaceId, principal.Id.ResourceType, principal.Id.Resource)
@@ -563,7 +563,7 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 	// e.g. a revoke of a grant made seconds earlier, inside the cache TTL.
 	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
-		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	if len(ruleSets) == 0 {
