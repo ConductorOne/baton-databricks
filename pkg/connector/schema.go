@@ -29,13 +29,12 @@ var _ connectorbuilder.StaticEntitlementSyncerV2 = (*schemaBuilder)(nil)
 const (
 	securableTypeSchema = "SCHEMA"
 
-	// informationSchema is the read-only schema Databricks puts in every catalog.
-	// Its privileges are not grantable, so it is left out of the sync.
+	// informationSchema is left out of the sync, because nothing on it can be
+	// granted or revoked. The measurement is in docs/docs-info.md.
 	informationSchema = "information_schema"
 
 	// schemaNameSeparator joins the catalog and the schema into the dotted full
-	// name the permissions endpoint addresses a schema by. Databricks rejects a
-	// name holding a period, so splitting on it is unambiguous.
+	// name the permissions endpoint addresses a schema by.
 	schemaNameSeparator = "."
 
 	profileKeySchemaName = "schema_name"
@@ -50,8 +49,7 @@ const (
 	schemaTrustRemedy = "the connector's service principal must own the metastore, the parent catalog or the schema, hold MANAGE on the schema or " +
 		"on the parent catalog, or be assigned Admin directly on the workspace whose admins group owns the parent catalog"
 
-	schemaListRemedy = "the connector's service principal must own the metastore or the catalog, hold USE_SCHEMA or ALL_PRIVILEGES on the catalog, " +
-		"or be assigned Admin directly on the workspace whose admins group owns the catalog"
+	schemaListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
 
 	errorCodeSchemaGone = "SCHEMA_DOES_NOT_EXIST"
 )
@@ -62,11 +60,6 @@ var schemaPrivileges = slices.DeleteFunc(slices.Clone(catalogPrivileges), func(p
 	return slices.Contains([]string{"BROWSE", "CREATE_SCHEMA", "USE_CATALOG"}, privilege)
 })
 
-// schemaListingPrivileges is what the connector accepts on the catalog as proof that
-// its schema listing is complete. MANAGE is deliberately not one of them, and none of
-// these proves a privilege read complete. The measurement is in docs/docs-info.md.
-var schemaListingPrivileges = []string{"USE_SCHEMA", "ALL_PRIVILEGES"}
-
 var schemaLevel = securableLevel{
 	securableType:   databricks.SecurableSchema,
 	noun:            "schema",
@@ -75,19 +68,18 @@ var schemaLevel = securableLevel{
 	trustRemedy:     schemaTrustRemedy,
 	permissionsName: schemaPermissionsName,
 	trusts:          schemaGrantsAreTrustworthy,
-	// A permissions read names the leaf; the GET and the listings name the parent.
-	goneErrorCodes: []string{errorCodeSchemaGone, errorCodeCatalogGone},
+	goneErrorCodes:  []string{errorCodeSchemaGone, errorCodeCatalogGone},
 }
 
 type schemaBuilder struct {
-	securableOps
+	staticSecurableOps
 	workspaces map[string]struct{}
 }
 
 func newSchemaBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *schemaBuilder {
 	return &schemaBuilder{
-		securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: schemaLevel},
-		workspaces:   workspaces,
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: schemaLevel}},
+		workspaces:         workspaces,
 	}
 }
 
@@ -173,8 +165,8 @@ func schemaRouteOn(route catalogRoute, catalog *databricks.Catalog) schemaRoute 
 }
 
 // List pages a catalog's schemas through a workspace that can see every schema.
-// Databricks answers a caller without catalog-wide visibility with a short list
-// at 200, so a listing that cannot be proved complete stops the sync.
+// It runs only under a catalog the catalog List emitted, which it does only for
+// a caller that owns the metastore.
 func (b *schemaBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	ctx = context.WithValue(ctx, syncSessionKey{}, attr.Session)
 	if parentResourceID.GetResourceType() != catalogResourceType.Id {
@@ -269,31 +261,19 @@ func (b *schemaBuilder) pushRoute(
 		return err
 	}
 
-	accept := func(ctx context.Context, workspace databricks.Workspace, catalog *databricks.Catalog) (bool, error) {
-		return schemaListingIsComplete(ctx, b.client, securableTrust{
-			ownPrincipal:   b.clientID,
-			metastoreOwner: owner,
-			parentOwner:    catalog.Owner,
-			fullName:       catalogName,
-			workspace:      workspace.DeploymentName,
-			workspaceID:    strconv.Itoa(workspace.ID),
-		}, annos)
-	}
-
-	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, accept, annos)
+	// The first workspace serving the catalog answers for it: the catalog List
+	// refuses a caller that does not own the metastore before any catalog is
+	// emitted, and every route carries that same owner, so there is nothing left
+	// for an acceptance check to decide here.
+	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, nil, annos)
 	if err != nil {
-		switch {
 		// A catalog proved gone holds no schemas, and the catalog syncer drops the
 		// parent in the same sync.
-		case errors.Is(err, errCatalogGone):
+		if errors.Is(err, errCatalogGone) {
 			return nil
-		case errors.Is(err, errCatalogNotAccepted):
-			return status.Errorf(codes.PermissionDenied,
-				"databricks-connector: cannot list every schema in catalog %s; %s",
-				catalogName, schemaListRemedy)
-		default:
-			return err
 		}
+
+		return err
 	}
 
 	encoded, err := json.Marshal(schemaRouteOn(catalogRoute{
@@ -329,36 +309,6 @@ func schemaListingError(catalogName, workspace string, err error) error {
 
 	return fmt.Errorf("databricks-connector: failed to list the schemas of catalog %s through workspace %s: %w",
 		catalogName, workspace, err)
-}
-
-// schemaListingIsComplete is true when ListSchemas returns every schema of the
-// catalog: ownership, a direct Admin of the owning admins group's workspace,
-// USE_SCHEMA or ALL_PRIVILEGES each settle it.
-func schemaListingIsComplete(
-	ctx context.Context,
-	client *databricks.Client,
-	trust securableTrust,
-	annos *annotations.Annotations,
-) (bool, error) {
-	// An owner sees everything below it, and the metastore's owner is its admin.
-	if ownsPrincipal(trust.ownPrincipal, trust.metastoreOwner) || ownsPrincipal(trust.ownPrincipal, trust.parentOwner) {
-		return true, nil
-	}
-
-	// The workspace admins group acts as the owner for a direct Admin of its workspace.
-	if ownerWorkspaceID, ok := catalogAdminWorkspaceID(trust.parentOwner); ok {
-		admin, err := isWorkspaceAdmin(ctx, client, trust.ownPrincipal, ownerWorkspaceID, annos)
-		if err != nil || admin {
-			return admin, err
-		}
-	}
-
-	complete, err := holdsPrivilegeOn(ctx, client, trust, databricks.SecurableCatalog, schemaListingPrivileges, annos)
-	if err != nil {
-		return false, catalogTrustRead404(trust, err)
-	}
-
-	return complete, nil
 }
 
 // schemaGrantsAreTrustworthy is true for an owner of the schema, catalog, or

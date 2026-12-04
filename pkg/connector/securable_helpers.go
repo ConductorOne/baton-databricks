@@ -161,10 +161,18 @@ func trustReadError(level securableLevel, fullName, workspace string, err error)
 		level.noun, fullName, workspace), err)
 }
 
+// staticSecurableOps adds StaticEntitlements to securableOps. The SDK decides a
+// builder offers static entitlements by asserting the interface at runtime, so a
+// builder that embedded securableOps directly would offer them whether or not its
+// resource type declares SkipEntitlements. Only the levels that declare it embed
+// this.
+type staticSecurableOps struct {
+	securableOps
+}
+
 // StaticEntitlements is one permission entitlement per privilege the level grants,
-// plus ownership. The privileges and the noun come from the level, so the embedded
-// securableOps covers every builder.
-func (o securableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
+// plus ownership. The privileges and the noun come from the level.
+func (o staticSecurableOps) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
 	rv := make([]*v2.Entitlement, 0, len(o.level.privileges)+1)
 	for _, privilege := range o.level.privileges {

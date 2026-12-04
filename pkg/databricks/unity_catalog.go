@@ -165,7 +165,6 @@ func (c *Client) GetCatalog(
 
 // ListSchemas (GET /api/2.1/unity-catalog/schemas?catalog_name=) reads one page of
 // the schemas of catalogName, through workspaceId, which is a deployment name.
-// Unlike the catalogs listing, this one pages, so the cursor is passed through.
 func (c *Client) ListSchemas(
 	ctx context.Context,
 	workspaceId, catalogName, pageToken string,

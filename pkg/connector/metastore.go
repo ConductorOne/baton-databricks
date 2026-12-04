@@ -24,13 +24,16 @@ import (
 var _ connectorbuilder.StaticEntitlementSyncerV2 = (*metastoreBuilder)(nil)
 
 type metastoreBuilder struct {
-	securableOps
+	staticSecurableOps
 	// workspaces is the configured allowlist, empty when none was given.
 	workspaces map[string]struct{}
 }
 
 func newMetastoreBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *metastoreBuilder {
-	return &metastoreBuilder{securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: metastoreLevel}, workspaces: workspaces}
+	return &metastoreBuilder{
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: metastoreLevel}},
+		workspaces:         workspaces,
+	}
 }
 
 func (m *metastoreBuilder) ResourceType(_ context.Context) *v2.ResourceType {

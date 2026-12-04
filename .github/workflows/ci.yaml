@@ -20,12 +20,13 @@ jobs:
       BATON_DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
       BATON_DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
       BATON_ACCOUNT_ID: ${{ secrets.BATON_ACCOUNT_ID }}
-      # The grant under test is an account group membership. A full sync also
-      # lists catalogs, and that list fails unless this service principal is
-      # the metastore owner. The CI principal is a workspace Admin, so limit
-      # the sync to the types the grant reads. The SDK reads this as a comma
-      # separated list: whitespace is part of the ID, not a separator.
-      BATON_SYNC_RESOURCE_TYPES: account,group,user
+      # The catalog list refuses a caller that does not own the metastore, and
+      # the CI principal is a workspace Admin, so catalog and the schema under
+      # it are left out. Every other type this connector advertises stays in:
+      # the workflow synced all of them before the refusal landed. The SDK reads
+      # this as a comma separated list: whitespace is part of the ID, not a
+      # separator.
+      BATON_SYNC_RESOURCE_TYPES: account,user,group,service_principal,role,workspace,metastore
       # BATON_WORKSPACES: ${{ secrets.BATON_WORKSPACES }}
       # BATON_WORKSPACE_TOKENS: ${{ secrets.BATON_WORKSPACE_TOKENS }}
     steps:

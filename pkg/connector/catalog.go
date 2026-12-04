@@ -125,26 +125,17 @@ var catalogLevel = securableLevel{
 
 var errCatalogGone = errors.New("catalog no longer exists")
 
-// catalogTrustRead404 classifies what a trust read of a catalog left behind, for
-// the schema listing check: its caller reads a catalog's permissions and needs
-// the catalog sentinel, and nothing above it classifies.
-func catalogTrustRead404(trust securableTrust, err error) error {
-	classified := trustReadError(catalogLevel, trust.fullName, trust.workspace, err)
-	if errors.Is(classified, errSecurableGone) {
-		return errCatalogGone
-	}
-
-	return classified
-}
-
 type catalogBuilder struct {
-	securableOps
+	staticSecurableOps
 	// workspaces is the configured allowlist, empty when none was given.
 	workspaces map[string]struct{}
 }
 
 func newCatalogBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *catalogBuilder {
-	return &catalogBuilder{securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: catalogLevel}, workspaces: workspaces}
+	return &catalogBuilder{
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: catalogLevel}},
+		workspaces:         workspaces,
+	}
 }
 
 func (b *catalogBuilder) ResourceType(_ context.Context) *v2.ResourceType {
@@ -282,8 +273,9 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 		}
 
 		// The refusal above returns unless the caller owns the metastore, so a
-		// per-catalog trust check here could only pass. Grants and writes still run
-		// it, on a route this listing did not build.
+		// per-catalog trust check here could only pass. Writes still run it, on a
+		// route this listing did not build; catalogLevel.listProvesTrust tells
+		// Grants that this refusal already covered it.
 		built, err := catalogResource(&catalog, metastoreID, parentResourceID, route)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf(
