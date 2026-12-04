@@ -277,7 +277,7 @@ func (b *schemaBuilder) pushRoute(
 
 	// The first workspace serving the catalog answers for it, and every route carries
 	// the owner the check above accepted.
-	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, nil, annos)
+	workspace, catalog, err := workspaceForCatalog(ctx, b.client, metastoreID, catalogName, usable, catalogProbe{}, annos)
 	if err != nil {
 		// A catalog proved gone holds no schemas, and the catalog syncer drops the
 		// parent in the same sync.

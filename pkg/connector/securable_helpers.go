@@ -553,8 +553,7 @@ func (o securableOps) revoke(
 }
 
 // isSecurableGoneSentinel reports whether err is one of the sentinels for a securable
-// named as missing: the shared one a trust read raises, or a per-level one. A caller
-// that translates the shared one compares against errSecurableGone directly.
+// named as missing: the shared one a trust read raises, or a per-level one.
 func isSecurableGoneSentinel(err error) bool {
 	return errors.Is(err, errSecurableGone) || errors.Is(err, errCatalogGone) || errors.Is(err, errMetastoreGone)
 }

@@ -396,11 +396,18 @@ and only the rows the caller may see, so the connector reads a metastore only
 through a workspace that passes that check. When no attached workspace does, the
 sync fails and ConductorOne keeps the grants it already has.
 
+Responses are cached per host. Two workspace deployments answer the same paths,
+such as `/unity-catalog/catalogs`, and the shared HTTP cache keys on path, query
+and headers with no host component, so the connector adds the host to the key.
+Without it one workspace's listing would be served for another.
+
 Listing the catalogs requires the service principal itself to be the metastore
-owner. The owner field has to be its application ID. A group set as the owner
-does not count, even when the service principal is a member of that group. A
-service principal that is not the owner fails the sync, including a workspace
-Admin, so ConductorOne keeps the catalogs that principal cannot see. Owning a
+owner. The connector compares the owner field against the service principal's
+own application ID, so a group set as the owner does not match, even when the
+service principal belongs to that group; a group-owned metastore has not been
+run against a tenant. A service principal that is not the owner fails the sync,
+including a workspace Admin, so ConductorOne keeps the catalogs that principal
+cannot see. Owning a
 catalog, or holding `USE_CATALOG` on it, makes that catalog appear; `MANAGE`
 alone does not. Neither makes the other catalogs appear, and neither proves the
 list is complete.

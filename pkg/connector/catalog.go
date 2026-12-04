@@ -602,7 +602,7 @@ func liveCatalogRoute(
 			"databricks-connector: metastore %s has no running workspace in sync scope %s", metastoreID, noRoute)
 	}
 
-	workspace, catalog, err := workspaceForCatalog(ctx, client, metastoreID, catalogName, usable, probe, nil, annos)
+	workspace, catalog, err := workspaceForCatalog(ctx, client, metastoreID, catalogName, usable, probe, annos)
 	if err != nil {
 		if errors.Is(err, errCatalogGone) {
 			return catalogRoute{}, nil, confirmCatalogGone(ctx, client, clientID, metastoreID, catalogName, usable[0].DeploymentName, metastoreOwner, annos)
