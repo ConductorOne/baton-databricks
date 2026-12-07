@@ -115,9 +115,10 @@ func listSchemaChildren(
 	return rv, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextToken}, nil
 }
 
-// childListRemedy is what a refusal to sync a schema whose table or volume
-// listing is partial tells the operator to fix.
-const childListRemedy = "the metastore owner must be this service principal's application ID; a group the service principal belongs to does not match"
+// childListRemedy is what a refusal that happens after the ownership gate tells
+// the operator to fix. The gate itself reports catalogListRemedy.
+const childListRemedy = "this service principal must be able to use that workspace, the catalog must be bound to it, " +
+	"and this service principal must be able to read the schema"
 
 // pushSchemaChildRoute records a workspace that can list every table or volume of the
 // schema. Pushing nothing empties the listing, so it is reserved for a parent every
@@ -154,7 +155,7 @@ func pushSchemaChildRoute(
 	if !ownsPrincipal(clientID, owner) {
 		return status.Errorf(codes.PermissionDenied,
 			"databricks-connector: cannot list every %s of schema %s.%s in metastore %s; %s",
-			noun, catalogName, schemaName, metastoreID, childListRemedy)
+			noun, catalogName, schemaName, metastoreID, catalogListRemedy)
 	}
 
 	usable, err := workspacesFromRoutes(routes)
