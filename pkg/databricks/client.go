@@ -22,10 +22,11 @@ const (
 	azureHost   = "azuredatabricks.net"
 	gcpHost     = "gcp.databricks.com"
 
-	govCloudHost    = "cloud.databricks.us"
-	govCloudDoDHost = "cloud.databricks.mil"
-	azureGovHost    = "usgov.databricks.azure.us"
-	azureChinaHost  = "databricks.azure.cn"
+	govCloudHost     = "cloud.databricks.us"
+	govCloudDoDHost  = "cloud.databricks.mil"
+	azureGovHost     = "usgov.databricks.azure.us"
+	azureGovFlatHost = "databricks.azure.us"
+	azureChinaHost   = "databricks.azure.cn"
 
 	accountHostPrefix    = "accounts."
 	accountHostDoDPrefix = "accounts-dod."
@@ -86,7 +87,9 @@ var accountHostByZone = []struct {
 }{
 	{govCloudDoDHost, accountHostDoDPrefix + govCloudDoDHost},
 	{govCloudHost, accountHostPrefix + govCloudHost},
+	// azureGovHost sits under azureGovFlatHost, so the longer suffix is tested first.
 	{azureGovHost, accountHostPrefix + azureGovHost},
+	{azureGovFlatHost, accountHostPrefix + azureGovFlatHost},
 	{azureChinaHost, accountHostPrefix + azureChinaHost},
 	{azureHost, accountHostPrefix + azureHost},
 	{gcpHost, accountHostPrefix + gcpHost},

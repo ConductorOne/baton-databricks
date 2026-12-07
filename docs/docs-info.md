@@ -36,9 +36,10 @@ While developing the connector, please fill out this form. This information is n
    > | `cloud.databricks.us` | `accounts.cloud.databricks.us` |
    > | `cloud.databricks.mil` | `accounts-dod.cloud.databricks.mil` |
    > | `usgov.databricks.azure.us` | `accounts.usgov.databricks.azure.us` |
+   > | `databricks.azure.us` | `accounts.databricks.azure.us` |
    > | `databricks.azure.cn` | `accounts.databricks.azure.cn` |
    >
-   > The last four rows were derived from the workspace suffix and have not been
+   > The last five rows were derived from the workspace suffix and have not been
    > run against a tenant on those clouds. If sign-in fails there, set Account
    > Hostname to the account console you actually use.
 
