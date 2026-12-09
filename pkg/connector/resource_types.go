@@ -18,7 +18,6 @@ const (
 	permissionWorkspaceAdmin = "Workspace admin"
 	permissionMetastoreAdmin = "Metastore admin"
 	permissionUseCatalog     = "USE_CATALOG"
-	permissionUseSchema      = "USE_SCHEMA"
 )
 
 var securableScopes = []string{
@@ -101,6 +100,6 @@ var (
 		DisplayName: "Schema",
 		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_APP},
 		Annotations: annotationsForStaticSecurableResourceType(
-			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage, permissionMetastoreAdmin)...),
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
 )

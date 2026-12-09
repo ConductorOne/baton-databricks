@@ -328,7 +328,11 @@ func pickReadableWorkspace(
 	usable []databricks.Workspace,
 	annos *annotations.Annotations,
 ) (*databricks.Workspace, error) {
-	if ownsPrincipal(ownPrincipal, owner) {
+	owns, err := ownsMetastore(ctx, client, ownPrincipal, owner, annos)
+	if err != nil {
+		return nil, err
+	}
+	if owns {
 		return &usable[0], nil
 	}
 
@@ -365,11 +369,113 @@ func metastoreGrantsAreTrustworthy(
 	annos *annotations.Annotations,
 ) (bool, error) {
 	// An owner holds every privilege implicitly, which is not reported as a grant.
-	if ownsPrincipal(trust.ownPrincipal, trust.owner) {
-		return true, nil
+	owns, err := ownsMetastore(ctx, client, trust.ownPrincipal, trust.owner, annos)
+	if err != nil || owns {
+		return owns, err
 	}
 
 	return isWorkspaceAdmin(ctx, client, trust.ownPrincipal, trust.workspaceID, annos)
+}
+
+// requireMetastoreOwner refuses a listing the caller does not own.
+// A partial list is HTTP 200, and emitting it would delete what C1 cannot see.
+func requireMetastoreOwner(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, metastoreOwner, listing string,
+	annos *annotations.Annotations,
+) error {
+	owns, err := ownsMetastore(ctx, client, ownPrincipal, metastoreOwner, annos)
+	if err != nil || owns {
+		return err
+	}
+
+	return status.Errorf(codes.PermissionDenied,
+		"databricks-connector: cannot list %s, and Databricks answers a partial list with 200, "+
+			"so reporting it would revoke what ConductorOne cannot see; %s",
+		listing, catalogListRemedy)
+}
+
+// ownsMetastore is true for the owner or a direct member of the owning account group.
+// Nested membership does not count. A sync remembers the answer; provisioning re-reads it.
+func ownsMetastore(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, metastoreOwner string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	if ownsPrincipal(ownPrincipal, metastoreOwner) {
+		return true, nil
+	}
+	if ownPrincipal == "" || metastoreOwner == "" {
+		return false, nil
+	}
+
+	store, syncing := ctx.Value(syncSessionKey{}).(sessions.SessionStore)
+	if !syncing {
+		return readOwningGroupMembership(ctx, client, ownPrincipal, metastoreOwner, annos)
+	}
+	key := "unity-catalog/metastore-owner-member/" + metastoreOwner
+	member, found, err := session.GetJSON[bool](ctx, store, key)
+	if err != nil {
+		return false, fmt.Errorf("databricks-connector: failed to read the metastore owner check for %s: %w", metastoreOwner, err)
+	}
+	if found {
+		return member, nil
+	}
+	member, err = readOwningGroupMembership(ctx, client, ownPrincipal, metastoreOwner, annos)
+	if err != nil {
+		return false, err
+	}
+	if err := session.SetJSON(ctx, store, key, member); err != nil {
+		return false, fmt.Errorf("databricks-connector: failed to store the metastore owner check for %s: %w", metastoreOwner, err)
+	}
+
+	return member, nil
+}
+
+// readOwningGroupMembership reports direct membership in the account group named owner.
+// Any other owner, or a group whose members cannot be read, does not count.
+func readOwningGroupMembership(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, owner string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	groupID, rateLimit, err := client.FindGroupID(ctx, "", owner)
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, membershipReadError(ctx, owner, err)
+	}
+	if groupID == "" {
+		return false, nil
+	}
+
+	ownID, err := ownPrincipalScimID(ctx, client, ownPrincipal, annos)
+	if err != nil || ownID == "" {
+		return false, err
+	}
+
+	group, rateLimit, err := client.GetGroupNoCache(ctx, "", groupID)
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, membershipReadError(ctx, owner, err)
+	}
+
+	return slices.ContainsFunc(group.Members, func(member databricks.Member) bool {
+		return member.ID == ownID
+	}), nil
+}
+
+func membershipReadError(ctx context.Context, owner string, err error) error {
+	if !deniesTrust(err) {
+		return fmt.Errorf("databricks-connector: failed to read the members of metastore owner %s: %w", owner, err)
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: the members of the metastore owner cannot be read, so ownership stays unproven",
+		zap.String("owner", owner),
+		zap.Error(err))
+
+	return nil
 }
 
 // ownsPrincipal reports whether name is the service principal the connector
@@ -521,21 +627,26 @@ func holdsPrivilegeOn(
 		})
 	noteRateLimit(annos, rateLimit)
 	if err != nil {
-		if apiStatus(err) == http.StatusNotFound {
-			return false, fmt.Errorf("%w: %w", errTrustRead404, err)
-		}
-		if !deniesTrust(err) {
-			return false, fmt.Errorf("databricks-connector: failed to read the connector's own privileges on %s %s: %w", securableType, trust.fullName, err)
-		}
-		ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own privileges on the securable cannot be read, so they stay unproven",
-			zap.String("securable_type", securableType),
-			zap.String("securable", trust.fullName),
-			zap.Error(err))
-
-		return false, nil
+		return false, ownPrivilegeReadError(ctx, "privileges", securableType, trust.fullName, err)
 	}
 
 	return holds, nil
+}
+
+// ownPrivilegeReadError marks a 404 for the caller to classify and treats a refusal as unproven.
+func ownPrivilegeReadError(ctx context.Context, what, securableType, fullName string, err error) error {
+	if apiStatus(err) == http.StatusNotFound {
+		return fmt.Errorf("%w: %w", errTrustRead404, err)
+	}
+	if !deniesTrust(err) {
+		return fmt.Errorf("databricks-connector: failed to read the connector's own %s on %s %s: %w", what, securableType, fullName, err)
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own "+what+" on the securable cannot be read, so they stay unproven",
+		zap.String("securable_type", securableType),
+		zap.String("securable", fullName),
+		zap.Error(err))
+
+	return nil
 }
 
 // errTrustRead404 marks a trust read that answered 404 and still has to be
@@ -571,20 +682,7 @@ func holdsEffectivePrivilegeOn(
 		})
 	noteRateLimit(annos, rateLimit)
 	if err != nil {
-		if apiStatus(err) == http.StatusNotFound {
-			return false, fmt.Errorf("%w: %w", errTrustRead404, err)
-		}
-		if !deniesTrust(err) {
-			return false, fmt.Errorf(
-				"databricks-connector: failed to read the connector's own effective privileges on %s %s: %w", securableType, trust.fullName, err)
-		}
-		ctxzap.Extract(ctx).Debug(
-			"databricks-connector: the connector's own effective privileges on the securable cannot be read, so they stay unproven",
-			zap.String("securable_type", securableType),
-			zap.String("securable", trust.fullName),
-			zap.Error(err))
-
-		return false, nil
+		return false, ownPrivilegeReadError(ctx, "effective privileges", securableType, trust.fullName, err)
 	}
 
 	return holds, nil

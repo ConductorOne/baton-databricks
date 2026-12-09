@@ -401,11 +401,12 @@ such as `/unity-catalog/catalogs`, and the shared HTTP cache keys on path, query
 and headers with no host component, so the connector adds the host to the key.
 Without it one workspace's listing would be served for another.
 
-Listing the catalogs requires the service principal itself to be the metastore
-owner. The connector compares the owner field against the service principal's
-own application ID, so a group set as the owner does not match, even when the
-service principal belongs to that group; a group-owned metastore has not been
-run against a tenant. A service principal that is not the owner fails the sync,
+Listing the catalogs requires the service principal to own the metastore:
+the owner field is either the service principal's own application ID or an
+account group the service principal is a direct member of. Membership through a
+nested group does not count. Databricks takes a few minutes to apply a new
+membership, so wait before syncing after adding the service principal to the
+owning group. A service principal that is not the owner fails the sync,
 including a workspace Admin, so ConductorOne keeps the catalogs that principal
 cannot see. Owning a
 catalog, or holding `USE_CATALOG` on it, makes that catalog appear; `MANAGE`
@@ -434,7 +435,7 @@ can read every privilege on them. An incomplete privilege list fails the grant
 or revoke rather than writing from the rows the caller can see.
 
 Schemas sync only under a synced catalog and metastore, so the service
-principal itself must own the metastore, as described above. Admin assigned
+principal must own the metastore, as described above. Admin assigned
 directly on a workspace, or `MANAGE` and `USE_CATALOG` on a catalog, does not
 replace that: the sync fails at catalog listing with `cannot list every catalog
 of metastore <id>`, before any schema is listed. The metastore owner lists every

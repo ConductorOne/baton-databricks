@@ -70,7 +70,7 @@ const (
 	// catalogListRemedy is what a refusal to report a partial catalog list
 	// tells the operator. Workspace Admin is not enough, and neither is a group
 	// named as the owner.
-	catalogListRemedy = "the metastore owner must be this service principal's application ID; a group set as the owner does not count"
+	catalogListRemedy = "the metastore owner must be this service principal's application ID or an account group it is a direct member of"
 )
 
 // catalogPrivileges is the widest privilege set in Unity Catalog: BROWSE,
@@ -232,12 +232,10 @@ func (b *catalogBuilder) List(ctx context.Context, parentResourceID *v2.Resource
 	if err != nil {
 		return nil, &rs.SyncOpResults{Annotations: annos}, err
 	}
-	if len(routes) > 0 && !ownsPrincipal(b.clientID, routes[0].MetastoreOwner) {
-		return nil, &rs.SyncOpResults{Annotations: annos}, status.Errorf(codes.PermissionDenied,
-			"databricks-connector: cannot list every catalog of metastore %s, "+
-				"and Databricks answers a partial catalog list with 200, "+
-				"so reporting it would revoke the catalogs ConductorOne cannot see; %s",
-			metastoreID, catalogListRemedy)
+	if len(routes) > 0 {
+		if err := requireMetastoreOwner(ctx, b.client, b.clientID, routes[0].MetastoreOwner, "every catalog of metastore "+metastoreID, &annos); err != nil {
+			return nil, &rs.SyncOpResults{Annotations: annos}, err
+		}
 	}
 	if bag.Current() == nil {
 		// The bag is a stack, so the routes go in backward to come out in order.
@@ -456,8 +454,12 @@ func catalogGrantsAreTrustworthy(
 ) (bool, error) {
 	// An owner holds every privilege implicitly, which is not reported as a grant.
 	// The metastore's owner is its admin, and reads every privilege below it.
-	if ownsPrincipal(trust.ownPrincipal, trust.metastoreOwner) || ownsPrincipal(trust.ownPrincipal, trust.owner) {
+	if ownsPrincipal(trust.ownPrincipal, trust.owner) {
 		return true, nil
+	}
+	owns, err := ownsMetastore(ctx, client, trust.ownPrincipal, trust.metastoreOwner, annos)
+	if err != nil || owns {
+		return owns, err
 	}
 
 	// The workspace admins group acts as the owner for a direct Admin of its workspace.
@@ -694,7 +696,11 @@ func confirmCatalogGone(
 	annos *annotations.Annotations,
 ) error {
 	ctx = databricks.WithoutCache(ctx)
-	if !ownsPrincipal(clientID, metastoreOwner) || workspace == "" {
+	owns, err := ownsMetastore(ctx, client, clientID, metastoreOwner, annos)
+	if err != nil {
+		return err
+	}
+	if !owns || workspace == "" {
 		return status.Errorf(codes.FailedPrecondition,
 			"databricks-connector: cannot prove whether catalog %s of metastore %s was deleted; the metastore owner must list it with include_unbound=true",
 			catalogName, metastoreID)

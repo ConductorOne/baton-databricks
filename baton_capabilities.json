@@ -294,12 +294,6 @@
                 "permission": "Workspace admin"
               },
               {
-                "permission": "USE_CATALOG"
-              },
-              {
-                "permission": "USE_SCHEMA"
-              },
-              {
                 "permission": "MANAGE"
               },
               {
@@ -335,12 +329,6 @@
           },
           {
             "permission": "Workspace admin"
-          },
-          {
-            "permission": "USE_CATALOG"
-          },
-          {
-            "permission": "USE_SCHEMA"
           },
           {
             "permission": "MANAGE"
