@@ -377,10 +377,8 @@ func metastoreGrantsAreTrustworthy(
 	return isWorkspaceAdmin(ctx, client, trust.ownPrincipal, trust.workspaceID, annos)
 }
 
-// requireMetastoreOwner refuses a listing whose caller does not own the metastore.
-// Databricks answers a partial list with 200, so only the owner can tell a short
-// list from a complete one, and reporting a short one would revoke what
-// ConductorOne cannot see. Every listing below the metastore goes through here.
+// requireMetastoreOwner refuses a listing the caller does not own.
+// A partial list is HTTP 200, and emitting it would delete what C1 cannot see.
 func requireMetastoreOwner(
 	ctx context.Context,
 	client *databricks.Client,
@@ -398,10 +396,8 @@ func requireMetastoreOwner(
 		listing, catalogListRemedy)
 }
 
-// ownsMetastore is true when the connector's service principal is the metastore
-// owner or a direct member of the account group that owns it. Membership through a
-// nested group does not count. Within one sync the answer is remembered per owner;
-// provisioning has no sync session and always reads the current membership.
+// ownsMetastore is true for the owner or a direct member of the owning account group.
+// Nested membership does not count. A sync remembers the answer; provisioning re-reads it.
 func ownsMetastore(
 	ctx context.Context,
 	client *databricks.Client,
@@ -438,9 +434,8 @@ func ownsMetastore(
 	return member, nil
 }
 
-// readOwningGroupMembership reads whether the connector's service principal is a
-// direct member of the account group named owner. An owner that is not an account
-// group, or a group whose membership cannot be read, is not counted.
+// readOwningGroupMembership reports direct membership in the account group named owner.
+// Any other owner, or a group whose members cannot be read, does not count.
 func readOwningGroupMembership(
 	ctx context.Context,
 	client *databricks.Client,
@@ -638,9 +633,7 @@ func holdsPrivilegeOn(
 	return holds, nil
 }
 
-// ownPrivilegeReadError classifies a failed read of the connector's own privileges. A
-// 404 goes up marked with errTrustRead404 for the level to classify, a refusal
-// leaves the privilege unproven and returns nil, and anything else is returned.
+// ownPrivilegeReadError marks a 404 for the caller to classify and treats a refusal as unproven.
 func ownPrivilegeReadError(ctx context.Context, what, securableType, fullName string, err error) error {
 	if apiStatus(err) == http.StatusNotFound {
 		return fmt.Errorf("%w: %w", errTrustRead404, err)

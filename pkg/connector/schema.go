@@ -263,11 +263,6 @@ func (b *schemaBuilder) pushRoute(
 	}
 
 	owner := routes[0].MetastoreOwner
-	// Databricks answers a partial schema list with 200, so a caller that does not own
-	// the metastore cannot tell a short list from a complete one, and emitting it would
-	// revoke the schemas ConductorOne cannot see. The catalog List refuses the same
-	// caller earlier in a full sync; this repeats the check on the owner already read
-	// here so no other call path into this builder can emit a partial list.
 	if err := requireMetastoreOwner(ctx, b.client, b.clientID, owner, fmt.Sprintf("every schema of catalog %s in metastore %s", catalogName, metastoreID), annos); err != nil {
 		return err
 	}
@@ -336,7 +331,7 @@ func schemaThrough(
 }
 
 // schemaListingError fails the list. NotFound is a warning, so the SDK would
-// skip the rest of the pages and ConductorOne would delete the schemas not yet listed.
+// skip the rest of the pages and C1 would delete the schemas not yet listed.
 func schemaListingError(catalogName, workspace string, err error) error {
 	switch apiStatus(err) {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
