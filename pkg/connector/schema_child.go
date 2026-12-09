@@ -40,22 +40,27 @@ type schemaChildRoute struct {
 	SchemaOwner    string `json:"s"`
 }
 
-// listSchemaChildren pages one level that hangs from a schema, a table or a volume,
-// through a workspace proved to list every one of them, calling fetch per page. The
-// owners that proof learns are written onto each resource, so Grants skips it.
+// schemaChildScope is what the tables and volumes of a schema are read with.
+type schemaChildScope struct {
+	client     *databricks.Client
+	clientID   string
+	workspaces map[string]struct{}
+}
+
+// listSchemaChildren pages the tables or volumes of a schema, through a workspace
+// proved to list every one of them, calling fetch per page. The owners that proof
+// learns are written onto each resource, so Grants skips it.
 func listSchemaChildren(
 	ctx context.Context,
-	client *databricks.Client,
-	clientID string,
-	workspaces map[string]struct{},
+	scope schemaChildScope,
 	resourceType *v2.ResourceType,
-	noun string,
 	parentResourceID *v2.ResourceId,
 	attr rs.SyncOpAttrs,
 	fetch func(ctx context.Context, route schemaChildRoute, metastoreID, catalogName, schemaName, pageToken string) (
 		[]*v2.Resource, string, *v2.RateLimitDescription, error),
 ) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	ctx = context.WithValue(ctx, syncSessionKey{}, attr.Session)
+	noun := resourceType.Id
 	if parentResourceID.GetResourceType() != schemaResourceType.Id {
 		return nil, nil, nil
 	}
@@ -77,7 +82,7 @@ func listSchemaChildren(
 	}
 
 	if bag.Current() == nil {
-		if err := pushSchemaChildRoute(ctx, client, clientID, workspaces, resourceType, noun,
+		if err := pushSchemaChildRoute(ctx, scope, resourceType,
 			metastoreID, catalogName, schemaName, attr.Session, bag, &annos); err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, err
 		}
@@ -121,21 +126,21 @@ const childListRemedy = "this service principal must be able to use that workspa
 	"and this service principal must be able to read the schema"
 
 // pushSchemaChildRoute records a workspace that can list every table or volume of the
-// schema. Pushing nothing empties the listing, so it is reserved for a parent every
-// workspace named gone with none refusing; a standing refusal is an error instead.
+// schema. Pushing nothing empties the listing. That happens when no workspace has a
+// route, when the first workspace that serves the catalog reports the schema gone, or
+// when every workspace reports the catalog gone and none refuses. A standing refusal
+// is an error instead.
 func pushSchemaChildRoute(
 	ctx context.Context,
-	client *databricks.Client,
-	clientID string,
-	workspaces map[string]struct{},
+	scope schemaChildScope,
 	resourceType *v2.ResourceType,
-	noun string,
 	metastoreID, catalogName, schemaName string,
 	store sessions.SessionStore,
 	bag *pagination.Bag,
 	annos *annotations.Annotations,
 ) error {
-	routes, err := catalogRoutes(ctx, client, workspaces, metastoreID, store, annos)
+	client, clientID, noun := scope.client, scope.clientID, resourceType.Id
+	routes, err := catalogRoutes(ctx, client, scope.workspaces, metastoreID, store, annos)
 	if err != nil {
 		return err
 	}
@@ -146,16 +151,12 @@ func pushSchemaChildRoute(
 	}
 
 	owner := routes[0].MetastoreOwner
-	// Databricks answers a partial table or volume list with 200, so a caller that does
-	// not own the metastore cannot tell a short list from a complete one, and emitting it
-	// would revoke the children ConductorOne cannot see. The catalog List refuses the same
-	// caller earlier in a full sync, and schemaBuilder.pushRoute repeats the check before
-	// a schema is emitted; this repeats it once more so no other call path into this
-	// builder can emit a partial list.
-	if !ownsPrincipal(clientID, owner) {
-		return status.Errorf(codes.PermissionDenied,
-			"databricks-connector: cannot list every %s of schema %s.%s in metastore %s; %s",
-			noun, catalogName, schemaName, metastoreID, catalogListRemedy)
+	// The catalog List and schemaBuilder.pushRoute refuse the same caller earlier in a
+	// full sync; this repeats the check so no other call path into this builder can
+	// emit a partial list.
+	if err := requireMetastoreOwner(ctx, client, clientID, owner,
+		fmt.Sprintf("every %s of schema %s.%s in metastore %s", noun, catalogName, schemaName, metastoreID), annos); err != nil {
+		return err
 	}
 
 	usable, err := workspacesFromRoutes(routes)
@@ -166,8 +167,7 @@ func pushSchemaChildRoute(
 	fullName := catalogName + schemaNameSeparator + schemaName
 	var sawCatalog, sawGone, sawForeign bool
 	var lastDeny error
-	for i := range usable {
-		workspace := usable[i]
+	for _, workspace := range usable {
 		catalog, err := catalogThrough(ctx, client, workspace.DeploymentName, metastoreID, catalogName, annos)
 		if err != nil {
 			// A bare 404 reaches the SDK as a warning, so the children would be emitted as
@@ -325,16 +325,20 @@ func schemaChildGrantsAreTrustworthy(
 	securableType string,
 	annos *annotations.Annotations,
 ) (bool, error) {
+	catalogOwner := trust.parentOwner
 	// An owner holds every privilege implicitly, which is not reported as a grant.
-	if ownsPrincipal(trust.ownPrincipal, trust.metastoreOwner) ||
-		ownsPrincipal(trust.ownPrincipal, trust.parentOwner) ||
+	if ownsPrincipal(trust.ownPrincipal, catalogOwner) ||
 		ownsPrincipal(trust.ownPrincipal, trust.schemaOwner) ||
 		ownsPrincipal(trust.ownPrincipal, trust.owner) {
 		return true, nil
 	}
+	owns, err := ownsMetastore(ctx, client, trust.ownPrincipal, trust.metastoreOwner, annos)
+	if err != nil || owns {
+		return owns, err
+	}
 
 	// The workspace admins group acts as the owner for a direct Admin of its workspace.
-	if ownerWorkspaceID, ok := catalogAdminWorkspaceID(trust.parentOwner); ok {
+	if ownerWorkspaceID, ok := catalogAdminWorkspaceID(catalogOwner); ok {
 		admin, err := isWorkspaceAdmin(ctx, client, trust.ownPrincipal, ownerWorkspaceID, annos)
 		if err != nil || admin {
 			return admin, err
@@ -451,6 +455,12 @@ func schemaChildIsGone(
 	_, rateLimit, err := client.GetSchema(ctx, workspace, schemaFullName)
 	noteRateLimit(annos, rateLimit)
 	if err != nil {
+		// Schemas and catalogs are metastore-wide, so a parent Databricks names as
+		// missing holds no table or volume on any workspace.
+		if databricks.IsSecurableGone(err, errorCodeSchemaGone, errorCodeCatalogGone) {
+			return true, nil
+		}
+
 		return false, fmt.Errorf(
 			"databricks-connector: workspace %s does not answer for schema %s, so a %s missing there cannot be told from one it cannot serve: %w",
 			workspace, schemaFullName, noun, err)

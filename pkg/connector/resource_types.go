@@ -18,7 +18,6 @@ const (
 	permissionWorkspaceAdmin = "Workspace admin"
 	permissionMetastoreAdmin = "Metastore admin"
 	permissionUseCatalog     = "USE_CATALOG"
-	permissionUseSchema      = "USE_SCHEMA"
 )
 
 var securableScopes = []string{
@@ -101,14 +100,14 @@ var (
 		DisplayName: "Schema",
 		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_APP},
 		Annotations: annotationsForStaticSecurableResourceType(
-			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage, permissionMetastoreAdmin)...),
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
 
 	tableResourceType = &v2.ResourceType{
 		Id:          "table",
 		DisplayName: "Table",
 		Annotations: annotationsForSecurableResourceType(
-			securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage, permissionMetastoreAdmin)...),
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
 
 	volumeResourceType = &v2.ResourceType{
@@ -118,7 +117,7 @@ var (
 			&v2.OptInRequired{},
 			&v2.SkipEntitlements{},
 			capabilityPermissions(
-				securablePermissions(permissionUseCatalog, permissionUseSchema, privilegeManage, permissionMetastoreAdmin)...),
+				securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 		),
 	}
 )

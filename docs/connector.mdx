@@ -62,7 +62,7 @@ records on one of them (`CREATE_CATALOG` on a metastore, `USE_CATALOG` or
 review who holds it, request it, and revoke it for users, groups and service
 principals. A grant held by a group is expandable so C1 can resolve the
 group's members as holders. Ownership is shown as a read-only `owner`
-entitlement — it cannot be granted or revoked through C1. Views, materialized views, metric views and streaming tables are tables; `table_type` picks which privileges can be requested. `ALL_PRIVILEGES` on a view or a metric view, and `MODIFY` on a streaming table, are shown when they already exist and cannot be requested.
+entitlement — it cannot be granted or revoked through C1. Views, materialized views, metric views and streaming tables are tables; `table_type` picks which privileges can be requested. `ALL_PRIVILEGES` on a view or a metric view, `MODIFY` on a streaming table, and `REFRESH` on a table type that does not support it, are shown when they already exist and cannot be requested. `INSERT`, `UPDATE` and `DELETE` on a table are in Beta at Databricks, and a grant fails on a workspace where they are not enabled.
 
 <Note>
 The Metastores, Catalogs, Schemas, Tables and Volumes resource types are turned off by default. Turn on the ones you want from the connector's configuration page in C1. Each level syncs under its parent securable, so turn on every level above the one you want; a type whose parent type is off syncs nothing. They all use the same OAuth credentials; no additional configuration fields are needed.
@@ -215,7 +215,7 @@ There is no scope to pick in the console. The connector requests the `all-apis` 
   <Step>
   Assign it to each workspace you want C1 to sync, as an admin: in the account console, go to **Workspaces**, open the workspace, select **Permissions**, click **Add permissions**, select the service principal, and choose **Admin**. Assign **Admin** directly to the service principal — the connector does not treat Admin inherited through a group as enough.
 
-  Repeat this for every workspace you want synced. Workspace **Admin** is enough to read Unity Catalog privileges on a metastore reached through that workspace. If the service principal can't be assigned Admin directly on a synced workspace attached to the metastore, make it the **Metastore Admin** instead: in the account console, go to **Catalog**, open the metastore, and set **Metastore Admin** to the service principal's application ID. A metastore with no synced workspace attached is left out either way.
+  Repeat this for every workspace you want synced. Workspace **Admin** is enough to read Unity Catalog privileges on a metastore reached through that workspace. If the service principal can't be assigned Admin directly on a synced workspace attached to the metastore, make it the **Metastore Admin** instead: in the account console, go to **Catalog**, open the metastore, and set **Metastore Admin** to the service principal's application ID, or to an account group the service principal is a direct member of. A metastore with no synced workspace attached is left out either way.
   </Step>
 </Steps>
 
@@ -227,25 +227,25 @@ Without workspace **Admin** or **Metastore Admin**, the metastore sync fails wit
 
 Skip this section if you are not syncing catalogs.
 
-The service principal itself must own the metastore. The owner field has to be its application ID. A group set as the owner does not count, even when the service principal is a member of that group. The catalog list is complete only for that owner. Any other caller, including a workspace **Admin**, is shown a shorter list, and the sync fails naming the metastore so C1 keeps the catalogs it already has. Owning a catalog, or holding **USE CATALOG** on it, makes that catalog appear; **MANAGE** alone does not. Neither makes the other catalogs appear, and neither proves the list is complete.
+The service principal must own the metastore: either it is the **Metastore Admin** itself, or the **Metastore Admin** is an account group the service principal is a direct member of. Membership through a nested group does not count. After you add the service principal to the owning group, wait a few minutes before the next sync, because Databricks takes that long to apply the membership. The catalog list is complete only for the owner. Any other caller, including a workspace **Admin**, is shown a shorter list, and the sync fails naming the metastore so C1 keeps the catalogs it already has. Owning a catalog, or holding **USE CATALOG** on it, makes that catalog appear; **MANAGE** alone does not. Neither makes the other catalogs appear, and neither proves the list is complete.
 
-Granting or revoking a catalog privilege is a separate check, and it does not run as a second failure during sync. The sync already refuses to list catalogs unless the service principal owns the metastore, and that owner can read every privilege on them. Databricks shows a catalog's full privilege list only to the metastore admin, the service principal that owns the catalog itself, or a holder of **MANAGE** on it. The connector matches ownership against the service principal itself, so a catalog owned by a group it belongs to does not count. **Admin** assigned directly to the service principal on a workspace is enough only when the catalog is owned by that workspace's admins group (`_workspace_admins_<workspace>_<workspace id>`).
+To grant or revoke a catalog privilege, the service principal must own the metastore or the catalog, or hold **MANAGE** on the catalog. A catalog owned by a group it belongs to does not count. **Admin** assigned directly to the service principal on a workspace is enough only when the catalog is owned by that workspace's admins group (`_workspace_admins_<workspace>_<workspace id>`).
 
 <Warning>
-A grant or revoke whose caller cannot read the catalog's full privilege list fails naming that catalog. Databricks would otherwise return only the privileges the caller can see, and writing from that short list would change grants the caller cannot read.
+A grant or revoke whose caller cannot read the catalog's full privilege list fails naming that catalog, and no grant changes.
 
 The connector asks every running workspace in scope attached to the metastore, so a catalog bound to one of those workspaces is included. A catalog bound only to workspaces the sync excludes is not listed, and C1 removes it and its grants.
 
 If the service principal cannot list catalogs at all through one of those workspaces, the connector cannot tell which catalogs are there, so the sync fails naming the metastore and that workspace instead of removing the catalogs it could not list. Give the service principal **Admin** on that workspace, or leave that workspace out with **Workspaces** or **Exclude Workspaces**.
 
-Either failure stops the whole sync, not only the catalogs. While it lasts, C1 stops receiving updates for users, groups, roles and workspaces as well, and keeps what it already has. Turn **Catalogs** off if you need the rest of the sync to keep running while you fix the permission.
+A listing failure, from the owner check or from a workspace that cannot list catalogs, stops the whole sync, not only the catalogs. A failed grant or revoke fails only that task. While a listing failure lasts, C1 stops receiving updates for users, groups, roles and workspaces as well, and keeps what it already has. Turn **Catalogs** off if you need the rest of the sync to keep running while you fix the permission.
 </Warning>
 
 ### Let the service principal list schemas and read their privileges
 
-Schemas sync under their catalog and metastore, so the service principal itself must own the metastore, as described in [Let the service principal read catalogs](#let-the-service-principal-read-catalogs). Workspace **Admin**, or **MANAGE** and **USE CATALOG** on a catalog, does not replace that: the sync fails at catalog listing before the connector reads any schema.
+Schemas sync under their catalog and metastore, so the service principal must own the metastore, as described in [Let the service principal read catalogs](#let-the-service-principal-read-catalogs). Workspace **Admin**, or **MANAGE** and **USE CATALOG** on a catalog, does not replace that: the sync fails at catalog listing before the connector reads any schema.
 
-Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema privileges from C1. The metastore owner already lists every schema and reads who holds what on each one.
+Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema, table or volume privileges from C1.
 
 To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
@@ -255,7 +255,7 @@ A service principal that is not the metastore owner fails the sync at catalog li
 
 Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.
 
-Granting or revoking a table or volume privilege is a separate, wider check, because a write addresses one object through a route the listing did not build. It takes ownership of the metastore, the catalog, the schema or the object itself, **MANAGE** on the object, on its schema or on its catalog, or direct **Admin** of the workspace whose admins group owns the catalog. Catalog ownership, **MANAGE** and that Admin standing each authorize a write on an object this service principal could not have synced. **ALL PRIVILEGES** is not one of them: Databricks leaves **MANAGE** out of it, so without **MANAGE** or ownership the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
+To grant or revoke a table or volume privilege, the service principal must own the metastore, the catalog, the schema or the object itself, hold **MANAGE** on the object, on its schema or on its catalog, or be a direct **Admin** of the workspace whose admins group owns the catalog. **ALL PRIVILEGES** is not enough. Without **MANAGE** or ownership, the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
 

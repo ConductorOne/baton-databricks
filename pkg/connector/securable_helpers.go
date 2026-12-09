@@ -182,9 +182,13 @@ func trustReadError(
 	if !errors.Is(err, errTrustRead404) {
 		return err
 	}
-	// A volume names the generic code, which a workspace that cannot serve it
-	// returns too, so absence is confirmed by reading the securable itself.
-	if securableIsGone(ctx, client, level, fullName, workspace, err, annos) {
+	// The code a 404 carries can come from a workspace that cannot serve the
+	// securable, so absence is confirmed by reading the securable itself.
+	gone, confirmErr := securableIsGone(ctx, client, level, fullName, workspace, err, annos)
+	if confirmErr != nil {
+		return confirmErr
+	}
+	if gone {
 		return errSecurableGone
 	}
 
@@ -262,7 +266,11 @@ func (o securableOps) syncGrants(
 	assignments, nextPageToken, rateLimit, err := client.ListPermissions(ctx, workspace, level.securableType, fullName, "", pageToken)
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
-		if securableIsGone(ctx, client, level, fullName, workspace, err, &annos) {
+		gone, confirmErr := securableIsGone(ctx, client, level, fullName, workspace, err, &annos)
+		if confirmErr != nil {
+			return nil, &rs.SyncOpResults{Annotations: annos}, confirmErr
+		}
+		if gone {
 			return nil, &rs.SyncOpResults{Annotations: annos}, nil
 		}
 		return nil, &rs.SyncOpResults{Annotations: annos}, refuseUnreadable(fmt.Sprintf(
@@ -497,6 +505,14 @@ func (o securableOps) grant(
 		})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
+			return annos, status.Errorf(codes.NotFound, "databricks-connector: %s %s no longer exists", level.noun, change.fullName)
+		}
+
 		return annos, change.updateError("grant", err)
 	}
 
@@ -539,7 +555,11 @@ func (o securableOps) revoke(
 		})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
-		if securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos) {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
 			annos.Update(&v2.GrantAlreadyRevoked{})
 
 			return annos, nil
@@ -562,6 +582,16 @@ func (o securableOps) revoke(
 		[]databricks.PermissionsChange{removal})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
+			annos.Update(&v2.GrantAlreadyRevoked{})
+
+			return annos, nil
+		}
+
 		return annos, change.updateError("revoke", err)
 	}
 	if _, stillHeld := change.matchHeld(result); stillHeld {
@@ -576,15 +606,15 @@ func (o securableOps) revoke(
 }
 
 // isSecurableGoneSentinel reports whether err is one of the sentinels for a securable
-// named as missing: the shared one a trust read raises, or a per-level one. A caller
-// that translates the shared one compares against errSecurableGone directly.
+// named as missing: the shared one a trust read raises, or a per-level one.
 func isSecurableGoneSentinel(err error) bool {
 	return errors.Is(err, errSecurableGone) || errors.Is(err, errCatalogGone) || errors.Is(err, errMetastoreGone)
 }
 
 // securableIsGone reports whether err proves the securable no longer exists. An
 // unambiguous code settles it alone; a code shared with a workspace that cannot serve
-// the securable is settled by reading it, and no answer leaves the absence unproven.
+// the securable is settled by reading it. A refusal of that read leaves the absence
+// unproven, and any other failure of it is returned so its code is not lost.
 func securableIsGone(
 	ctx context.Context,
 	client *databricks.Client,
@@ -592,23 +622,25 @@ func securableIsGone(
 	fullName, workspace string,
 	err error,
 	annos *annotations.Annotations,
-) bool {
+) (bool, error) {
 	if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
-		return true
+		return true, nil
 	}
 	if level.confirmGone == nil || !databricks.IsSecurableGone(err, level.ambiguousGoneCodes...) {
-		return false
+		return false, nil
 	}
 
 	gone, confirmErr := level.confirmGone(ctx, client, fullName, workspace, annos)
-	if confirmErr != nil {
-		ctxzap.Extract(ctx).Debug("databricks-connector: could not confirm whether the securable is gone",
-			zap.String("securable", fullName),
-			zap.String("workspace", workspace),
-			zap.Error(confirmErr))
-
-		return false
+	if confirmErr == nil {
+		return gone, nil
 	}
+	if !deniesTrust(confirmErr) {
+		return false, confirmErr
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: could not confirm whether the securable is gone",
+		zap.String("securable", fullName),
+		zap.String("workspace", workspace),
+		zap.Error(confirmErr))
 
-	return gone
+	return false, nil
 }

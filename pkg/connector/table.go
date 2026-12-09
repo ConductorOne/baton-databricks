@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -83,9 +82,8 @@ var viewPrivileges = []string{
 // docs/docs-info.md.
 var materializedViewPrivileges = append(slices.Clone(viewPrivileges), privilegeRefresh)
 
-// A streaming table takes SELECT and REFRESH. MODIFY is reported when a
-// principal already holds it and is not offered: the streaming-tables reference
-// lists SELECT and REFRESH only, and a grant of MODIFY has not been seen to succeed.
+// A streaming table offers the set below except MODIFY, which is reported when a
+// principal already holds it and is not requestable.
 var streamingTablePrivileges = []string{
 	privilegeAllPrivileges,
 	"APPLY_TAG",
@@ -206,7 +204,7 @@ func tableResource(
 
 // List pages the tables, views and materialized views of one schema.
 func (b *tableBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	return listSchemaChildren(ctx, b.client, b.clientID, b.workspaces, tableResourceType, "table", parentResourceID, attr,
+	return listSchemaChildren(ctx, schemaChildScope{b.client, b.clientID, b.workspaces}, tableResourceType, parentResourceID, attr,
 		func(ctx context.Context, route schemaChildRoute, metastoreID, catalogName, schemaName, pageToken string) (
 			[]*v2.Resource, string, *v2.RateLimitDescription, error) {
 			tables, next, rateLimit, err := b.client.ListTables(ctx, route.Workspace, catalogName, schemaName, pageToken, ResourcesPageSize)
@@ -309,10 +307,7 @@ func (b *tableBuilder) Entitlements(ctx context.Context, resource *v2.Resource, 
 		}
 		// Databricks rejects adding these three, so they are reported where a
 		// principal already holds them and are never requestable.
-		reportOnly := (privilege == privilegeAllPrivileges && isViewLike(variant)) ||
-			(privilege == privilegeRefresh && !refreshIsRequestable(variant)) ||
-			(privilege == "MODIFY" && strings.EqualFold(strings.TrimSpace(variant), tableTypeStreamingTable))
-		if !reportOnly {
+		if !tablePrivilegeIsReportOnly(privilege, variant) {
 			options = append([]ent.EntitlementOption{grantable}, options...)
 		}
 		rv = append(rv, ent.NewPermissionEntitlement(resource, privilege, options...))
@@ -339,7 +334,7 @@ func (b *tableBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 	annos := annotations.Annotations{}
 	routed, err := b.entitlementOnLiveRoute(ctx, entitlement, &annos)
 	if err != nil {
-		if isSecurableGoneSentinel(err) || errors.Is(err, errSecurableGone) {
+		if isSecurableGoneSentinel(err) {
 			return annos, status.Errorf(codes.NotFound, "databricks-connector: table %s no longer exists",
 				entitlement.GetResource().GetId().GetResource())
 		}
@@ -359,7 +354,16 @@ func (b *tableBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 	return mergeWriteAnnotations(annos, writeAnnos), err
 }
 
-// refuseUngrantableTablePrivilege rejects the two privileges a table reports but
+// tablePrivilegeIsReportOnly is true for the privileges a table type reports
+// where already held and never offers: ALL_PRIVILEGES on a view, REFRESH where
+// the type does not support it, and MODIFY on a streaming table.
+func tablePrivilegeIsReportOnly(privilege, variant string) bool {
+	return (privilege == privilegeAllPrivileges && isViewLike(variant)) ||
+		(privilege == privilegeRefresh && !refreshIsRequestable(variant)) ||
+		(privilege == "MODIFY" && strings.EqualFold(strings.TrimSpace(variant), tableTypeStreamingTable))
+}
+
+// refuseUngrantableTablePrivilege rejects the privileges a table reports but
 // the grants API refuses to add, before any PATCH goes out. Revoke is not held to
 // this: a privilege SQL granted still has to be removable.
 func refuseUngrantableTablePrivilege(resource *v2.Resource, entitlement *v2.Entitlement) error {
@@ -369,6 +373,10 @@ func refuseUngrantableTablePrivilege(resource *v2.Resource, entitlement *v2.Enti
 	}
 
 	variant, _ := rs.GetProfileStringValue(rs.GetProfile(resource), profileKeyTableType)
+	if !tablePrivilegeIsReportOnly(privilege, variant) {
+		return nil
+	}
+
 	normalized := strings.ToUpper(strings.TrimSpace(variant))
 	switch {
 	case privilege == privilegeAllPrivileges && isViewLike(variant):
@@ -390,7 +398,7 @@ func (b *tableBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotatio
 	annos := annotations.Annotations{}
 	routed, err := b.entitlementOnLiveRoute(ctx, revoked.GetEntitlement(), &annos)
 	if err != nil {
-		if isSecurableGoneSentinel(err) || errors.Is(err, errSecurableGone) {
+		if isSecurableGoneSentinel(err) {
 			annos.Update(&v2.GrantAlreadyRevoked{})
 
 			return annos, nil
@@ -399,7 +407,10 @@ func (b *tableBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotatio
 		return annos, err
 	}
 
-	writeAnnos, err := b.withLevel(tableLevel(privilegesForTable(ctx, routed.GetResource()))).
+	// A table recreated under the same name as another type lost the old grants.
+	// Revoke accepts any variant's privilege. The pre-read finds the new table,
+	// and a privilege it does not hold comes back already revoked.
+	writeAnnos, err := b.withLevel(tableLevel(anyTablePrivileges)).
 		revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 
 	return mergeWriteAnnotations(annos, writeAnnos), err

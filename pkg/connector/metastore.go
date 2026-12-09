@@ -264,7 +264,10 @@ func (m *metastoreBuilder) entitlementOnLiveRoute(
 	// is a direct Admin of. Either can be withdrawn after the sync that recorded
 	// the route, so the route is kept only when it still reads right now.
 	if workspace != nil {
-		readable := ownsPrincipal(m.clientID, liveOwner)
+		readable, err := ownsMetastore(ctx, m.client, m.clientID, liveOwner, annos)
+		if err != nil {
+			return nil, err
+		}
 		if !readable {
 			readable, err = isWorkspaceAdmin(ctx, m.client, m.clientID, strconv.Itoa(workspace.ID), annos)
 			if err != nil {

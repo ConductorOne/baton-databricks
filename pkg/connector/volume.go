@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -10,7 +9,6 @@ import (
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
@@ -81,14 +79,14 @@ func volumeIsGone(
 }
 
 type volumeBuilder struct {
-	securableOps
+	staticSecurableOps
 	workspaces map[string]struct{}
 }
 
 func newVolumeBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *volumeBuilder {
 	return &volumeBuilder{
-		securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: volumeLevel},
-		workspaces:   workspaces,
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: volumeLevel}},
+		workspaces:         workspaces,
 	}
 }
 
@@ -143,7 +141,7 @@ func volumeResource(
 
 // List pages the volumes of one schema.
 func (b *volumeBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	return listSchemaChildren(ctx, b.client, b.clientID, b.workspaces, volumeResourceType, "volume", parentResourceID, attr,
+	return listSchemaChildren(ctx, schemaChildScope{b.client, b.clientID, b.workspaces}, volumeResourceType, parentResourceID, attr,
 		func(ctx context.Context, route schemaChildRoute, metastoreID, catalogName, schemaName, pageToken string) (
 			[]*v2.Resource, string, *v2.RateLimitDescription, error) {
 			volumes, next, rateLimit, err := b.client.ListVolumes(ctx, route.Workspace, catalogName, schemaName, pageToken, ResourcesPageSize)
@@ -171,23 +169,6 @@ func (b *volumeBuilder) List(ctx context.Context, parentResourceID *v2.ResourceI
 		})
 }
 
-func (b *volumeBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(volumePrivileges)+1)
-	for _, privilege := range volumePrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a volume in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a volume in Databricks"),
-	))
-
-	return rv, nil, nil
-}
-
 func (b *volumeBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	return nil, nil, nil
 }
@@ -205,7 +186,7 @@ func (b *volumeBuilder) Grant(ctx context.Context, principal *v2.Resource, entit
 	annos := annotations.Annotations{}
 	routed, err := b.entitlementOnLiveRoute(ctx, entitlement, &annos)
 	if err != nil {
-		if isSecurableGoneSentinel(err) || errors.Is(err, errSecurableGone) {
+		if isSecurableGoneSentinel(err) {
 			return annos, status.Errorf(codes.NotFound, "databricks-connector: volume %s no longer exists",
 				entitlement.GetResource().GetId().GetResource())
 		}
@@ -223,7 +204,7 @@ func (b *volumeBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 	annos := annotations.Annotations{}
 	routed, err := b.entitlementOnLiveRoute(ctx, revoked.GetEntitlement(), &annos)
 	if err != nil {
-		if isSecurableGoneSentinel(err) || errors.Is(err, errSecurableGone) {
+		if isSecurableGoneSentinel(err) {
 			annos.Update(&v2.GrantAlreadyRevoked{})
 
 			return annos, nil
@@ -239,7 +220,8 @@ func (b *volumeBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotati
 
 // entitlementOnLiveRoute reads the volume itself after its parents, because its owner
 // is one of the four the trust check short-circuits on. liveChildRoute has just had
-// this workspace serve the parents, so a 404 here is the volume being gone.
+// this workspace serve the parents, so a 404 with RESOURCE_, SCHEMA_ or CATALOG_DOES_NOT_EXIST
+// is read as the volume being gone and any other 404 is refused as unreadable.
 func (b *volumeBuilder) entitlementOnLiveRoute(
 	ctx context.Context,
 	entitlement *v2.Entitlement,

@@ -34,13 +34,15 @@ func TestSchemaChildGoneNeedsTheParentServed(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		schemaStatus int
+		schemaCode   string
 		leafStatus   int
 		wantGone     bool
 		wantErr      bool
 	}{
 		{name: "parent served and the securable is absent", schemaStatus: 200, leafStatus: 404, wantGone: true},
 		{name: "parent served and the securable answers", schemaStatus: 200, leafStatus: 200, wantGone: false},
-		{name: "parent not served, so the absence is unproven", schemaStatus: 404, leafStatus: 404, wantGone: false, wantErr: true},
+		{name: "parent named missing, so the securable is gone", schemaStatus: 404, schemaCode: "CATALOG_DOES_NOT_EXIST", leafStatus: 404, wantGone: true},
+		{name: "parent 404 without a gone code, so the absence is unproven", schemaStatus: 404, leafStatus: 404, wantGone: false, wantErr: true},
 		{name: "parent refused, so the absence is unproven", schemaStatus: 403, leafStatus: 404, wantGone: false, wantErr: true},
 		{name: "parent served and the securable read fails", schemaStatus: 200, leafStatus: 500, wantGone: false, wantErr: true},
 	} {
@@ -51,7 +53,7 @@ func TestSchemaChildGoneNeedsTheParentServed(t *testing.T) {
 				case schemaPath:
 					if tc.schemaStatus != http.StatusOK {
 						w.WriteHeader(tc.schemaStatus)
-						_, _ = io.WriteString(w, `{"error_code":"CATALOG_DOES_NOT_EXIST","message":"no"}`)
+						_, _ = io.WriteString(w, `{"error_code":"`+tc.schemaCode+`","message":"no"}`)
 
 						return
 					}
