@@ -247,7 +247,7 @@ Schemas sync under their catalog and metastore, so the service principal must ow
 
 Skip the rest of this section if you are not syncing schemas, or if you will not grant or revoke schema, table or volume privileges from C1.
 
-To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
+To grant or revoke a schema privilege, the service principal must own the metastore, the catalog or the schema, hold **MANAGE** on the schema or on the catalog above it, or be a direct **Admin** of the workspace whose admins group owns the catalog. Ownership counts only when the service principal itself is the owner. A group it belongs to counts only for the metastore. **USE SCHEMA** and **ALL PRIVILEGES** on the catalog are not substitutes: without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on schema <name> through workspace <workspace>`.
 
 <Warning>
 A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed.
@@ -255,7 +255,7 @@ A service principal that is not the metastore owner fails the sync at catalog li
 
 Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.
 
-To grant or revoke a table or volume privilege, the service principal must own the metastore, the catalog, the schema or the object itself, hold **MANAGE** on the object, on its schema or on its catalog, or be a direct **Admin** of the workspace whose admins group owns the catalog. **ALL PRIVILEGES** is not enough. Without **MANAGE** or ownership, the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
+To grant or revoke a table or volume privilege, the service principal must own the metastore, the catalog, the schema or the object itself, hold **MANAGE** on the object, on its schema or on its catalog, or be a direct **Admin** of the workspace whose admins group owns the catalog. Ownership counts only when the service principal itself is the owner. A group it belongs to counts only for the metastore. **ALL PRIVILEGES** is not enough. Without **MANAGE** or ownership, the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
 

@@ -153,8 +153,8 @@ func tableLevel(privileges []string) securableLevel {
 		trustRemedy:     tableTrustRemedy,
 		permissionsName: tablePermissionsName,
 		trusts:          tableGrantsAreTrustworthy,
-		// Only a code naming the table itself is proof: a workspace that cannot serve the
-		// catalog answers with the parent's code too, so those two are read apart.
+		// TABLE_DOES_NOT_EXIST is proof on its own. A parent code is settled by
+		// tableIsGone: a parent named missing is proof, and the table is not read.
 		goneErrorCodes:     []string{errorCodeTableGone},
 		ambiguousGoneCodes: []string{errorCodeSchemaGone, errorCodeCatalogGone},
 		confirmGone:        tableIsGone,
@@ -408,8 +408,8 @@ func (b *tableBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotatio
 	}
 
 	// A table recreated under the same name as another type lost the old grants.
-	// Revoke accepts any variant's privilege. The pre-read finds the new table,
-	// and a privilege it does not hold comes back already revoked.
+	// Revoke accepts any variant's privilege and still sends the remove. A
+	// privilege the new table does not hold is already revoked only if that call succeeds.
 	writeAnnos, err := b.withLevel(tableLevel(anyTablePrivileges)).
 		revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 

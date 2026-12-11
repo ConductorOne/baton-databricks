@@ -454,7 +454,9 @@ of metastore <id>`, before any schema is listed. The metastore owner lists every
 schema and reads every privilege on each one.
 
 To grant or revoke a schema privilege, the connector requires the service
-principal to own the metastore, the catalog or the schema, hold `MANAGE` on the
+principal to own the metastore, the catalog or the schema. Ownership counts only
+when the service principal itself is the owner. A group it belongs to counts
+only for the metastore. It must also hold `MANAGE` on the
 schema or on the catalog above it, or have Admin assigned directly on the
 workspace whose admins group owns the catalog. `USE_SCHEMA` and
 `ALL_PRIVILEGES` on the catalog do not replace `MANAGE`: without `MANAGE` or
@@ -468,7 +470,9 @@ the sync requirement for both types.
 
 To read a table's or a volume's full grants list, or to grant or revoke one of
 its privileges, the service principal must own the metastore, the catalog, the
-schema or the object itself, hold `MANAGE` on the object, its schema or its
+schema or the object itself. Ownership counts only when the service principal
+itself is the owner. A group it belongs to counts only for the metastore. It
+must also hold `MANAGE` on the object, its schema or its
 catalog, or have Admin assigned directly on the workspace whose admins group
 owns the catalog. `ALL_PRIVILEGES` is not enough. Without `MANAGE` or
 ownership, the write fails with `cannot read every privilege on table <name>

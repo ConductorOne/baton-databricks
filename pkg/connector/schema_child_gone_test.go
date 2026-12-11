@@ -12,12 +12,10 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 )
 
-// TestSchemaChildGoneNeedsTheParentServed pins the rule that decides whether C1
-// keeps or removes a table's and a volume's grants: a 404 is proof of deletion
-// only from a workspace that has just answered 200 for the parent schema. A
-// workspace that cannot serve the catalog answers the same codes, so believing
-// one of those empties a securable that still exists.
-func TestSchemaChildGoneNeedsTheParentServed(t *testing.T) {
+// TestSchemaChildGone pins when a table or volume is treated as deleted.
+// A parent named missing is proof and the leaf is not read. After the parent
+// answers 200, a 404 on the leaf is proof. A refusal is not.
+func TestSchemaChildGone(t *testing.T) {
 	t.Setenv("BATON_HTTP_CACHE_TTL", "0")
 
 	const (

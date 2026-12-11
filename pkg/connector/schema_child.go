@@ -435,9 +435,10 @@ func childEntitlementOnLiveRoute(
 	return copyEntitlement, nil
 }
 
-// schemaChildIsGone settles a 404 that a missing table or volume and a workspace that
-// cannot serve its catalog both answer with: only a parent that answers 200 through
-// that same workspace makes the securable's own 404 proof of deletion.
+// schemaChildIsGone reports whether a table or volume is gone.
+// A parent named missing is proof, and the leaf is not read.
+// After the parent answers 200, a 404 on the leaf is also proof.
+// A refusal, or a 404 without a gone code, leaves the absence unproven.
 func schemaChildIsGone(
 	ctx context.Context,
 	client *databricks.Client,

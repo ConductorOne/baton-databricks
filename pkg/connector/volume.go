@@ -61,9 +61,8 @@ var volumeLevel = securableLevel{
 	confirmGone:        volumeIsGone,
 }
 
-// volumeIsGone confirms the parent schema through the same workspace and then reads
-// the volume itself, so a 404 from a workspace that has just served the parent is the
-// volume being gone rather than one it cannot reach.
+// volumeIsGone asks schemaChildIsGone. A parent named missing is proof and the
+// volume is not read. After the parent answers 200, the volume itself is read.
 func volumeIsGone(
 	ctx context.Context,
 	client *databricks.Client,
