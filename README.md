@@ -318,6 +318,19 @@ privilege back to this group after revocation.
 `MANAGE` and `ALL_PRIVILEGES` are not offered: Databricks rejects both at the
 metastore level.
 
+`ALL_PRIVILEGES` names a set of privileges, not a single privilege. Revoking it
+removes every privilege in the set, including privileges that were granted in
+their own right. The connector reports those grants with the revoke, so C1
+retires them at once on a tenant where connector-reported grant revocation is
+turned on, and shows them until the next sync where it is not. Privileges
+outside the set, such as `MANAGE`, `READ_METADATA` and `EXTERNAL_USE_SCHEMA`,
+are untouched.
+
+The reverse case is not reconciled. While a principal holds `ALL_PRIVILEGES`, it
+has every privilege in the set. Revoking one of them removes its row, and C1
+stops showing the grant, but the access remains through `ALL_PRIVILEGES`. Revoke
+`ALL_PRIVILEGES` to remove it.
+
 A metastore lives on the account plane, but its privileges are read through a
 workspace attached to it. The connector picks that workspace itself: the first
 running one in scope where it can read every privilege, which it proves by
