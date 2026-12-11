@@ -102,4 +102,22 @@ var (
 		Annotations: annotationsForStaticSecurableResourceType(
 			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
+
+	tableResourceType = &v2.ResourceType{
+		Id:          "table",
+		DisplayName: "Table",
+		Annotations: annotationsForSecurableResourceType(
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
+	}
+
+	volumeResourceType = &v2.ResourceType{
+		Id:          "volume",
+		DisplayName: "Volume",
+		Annotations: annotations.New(
+			&v2.OptInRequired{},
+			&v2.SkipEntitlements{},
+			capabilityPermissions(
+				securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
+		),
+	}
 )

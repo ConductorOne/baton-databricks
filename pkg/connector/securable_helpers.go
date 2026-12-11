@@ -37,6 +37,15 @@ type securableOps struct {
 	level    securableLevel
 }
 
+// withLevel returns the ops addressed at another level. A table's privilege set
+// follows its table_type, so that level is decided per resource rather than once
+// on the builder.
+func (o securableOps) withLevel(level securableLevel) securableOps {
+	o.level = level
+
+	return o
+}
+
 // securableLevel is the only thing the permissions endpoint needs to tell one
 // Unity Catalog level from another: how a resource id addresses the securable,
 // what it can be granted, and what a refusal tells the operator.
@@ -65,6 +74,16 @@ type securableLevel struct {
 	// securable, or a parent of it, no longer exists. They are the only proof
 	// of absence: an unbound or unprivileged workspace answers 404 too.
 	goneErrorCodes []string
+
+	// ambiguousGoneCodes are codes a missing securable shares with a workspace
+	// that cannot serve it, so on their own they prove nothing. A level that
+	// names any must also set confirmGone.
+	ambiguousGoneCodes []string
+
+	// confirmGone reads the securable itself to settle an ambiguous code. A
+	// level whose codes are all unambiguous leaves it nil.
+	confirmGone func(ctx context.Context, client *databricks.Client, fullName, workspace string,
+		annos *annotations.Annotations) (bool, error)
 
 	// trusts reports whether the connector reads every privilege assignment on
 	// the securable. What proves that differs per level, so the rule travels
@@ -101,6 +120,8 @@ type securableTrust struct {
 
 	parentOwner string
 
+	schemaOwner string
+
 	fullName    string
 	workspace   string
 	workspaceID string
@@ -123,18 +144,20 @@ func ensureGrantsAreTrustworthy(
 	metastoreOwner, _ := rs.GetProfileStringValue(profile, profileKeyMetastoreOwner)
 	workspaceID, _ := rs.GetProfileStringValue(profile, profileKeyWorkspaceID)
 	parentOwner, _ := rs.GetProfileStringValue(profile, profileKeyCatalogOwner)
+	schemaOwner, _ := rs.GetProfileStringValue(profile, profileKeySchemaOwner)
 
 	trustworthy, err := level.trusts(ctx, client, securableTrust{
 		ownPrincipal:   clientID,
 		owner:          owner,
 		metastoreOwner: metastoreOwner,
 		parentOwner:    parentOwner,
+		schemaOwner:    schemaOwner,
 		fullName:       fullName,
 		workspace:      workspace,
 		workspaceID:    workspaceID,
 	}, annos)
 	if err != nil {
-		return trustReadError(level, fullName, workspace, err)
+		return trustReadError(ctx, client, level, fullName, workspace, err, annos)
 	}
 	if !trustworthy {
 		return status.Errorf(codes.PermissionDenied,
@@ -148,11 +171,24 @@ func ensureGrantsAreTrustworthy(
 // trustReadError classifies the 404 a trust read left for the level. A proven
 // absence reports errSecurableGone; an unproven one is refused, because read as
 // an empty result C1 deletes everything the securable held.
-func trustReadError(level securableLevel, fullName, workspace string, err error) error {
+func trustReadError(
+	ctx context.Context,
+	client *databricks.Client,
+	level securableLevel,
+	fullName, workspace string,
+	err error,
+	annos *annotations.Annotations,
+) error {
 	if !errors.Is(err, errTrustRead404) {
 		return err
 	}
-	if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
+	// The code a 404 carries can come from a workspace that cannot serve the
+	// securable, so absence is confirmed by reading the securable itself.
+	gone, confirmErr := securableIsGone(ctx, client, level, fullName, workspace, err, annos)
+	if confirmErr != nil {
+		return confirmErr
+	}
+	if gone {
 		return errSecurableGone
 	}
 
@@ -230,10 +266,11 @@ func (o securableOps) syncGrants(
 	assignments, nextPageToken, rateLimit, err := client.ListPermissions(ctx, workspace, level.securableType, fullName, "", pageToken)
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
-		// A securable deleted between List and this read is not a failed sync.
-		// Only a level that names its gone codes can reach this: with none,
-		// IsSecurableGone is false and every 404 still refuses the read.
-		if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
+		gone, confirmErr := securableIsGone(ctx, client, level, fullName, workspace, err, &annos)
+		if confirmErr != nil {
+			return nil, &rs.SyncOpResults{Annotations: annos}, confirmErr
+		}
+		if gone {
 			return nil, &rs.SyncOpResults{Annotations: annos}, nil
 		}
 		return nil, &rs.SyncOpResults{Annotations: annos}, refuseUnreadable(fmt.Sprintf(
@@ -285,9 +322,6 @@ func (o securableOps) syncGrants(
 		}
 		for _, privilege := range assignment.Privileges {
 			if !slices.Contains(level.privileges, privilege) {
-				// A privilege Databricks added after this connector shipped is not
-				// an entitlement, so it cannot be emitted. Say so rather than
-				// dropping it without a trace.
 				l.Debug("databricks-connector: the securable reports a privilege this connector does not model",
 					zap.String("securable", resourceID),
 					zap.String("privilege", privilege))
@@ -471,6 +505,14 @@ func (o securableOps) grant(
 		})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
+			return annos, status.Errorf(codes.NotFound, "databricks-connector: %s %s no longer exists", level.noun, change.fullName)
+		}
+
 		return annos, change.updateError("grant", err)
 	}
 
@@ -513,10 +555,11 @@ func (o securableOps) revoke(
 		})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
-		// Databricks names the missing securable in error_code. That is the only
-		// answer that proves it is gone, so there is nothing left to revoke: a
-		// bare 404 also comes back from a workspace the securable is not bound to.
-		if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
 			annos.Update(&v2.GrantAlreadyRevoked{})
 
 			return annos, nil
@@ -539,6 +582,16 @@ func (o securableOps) revoke(
 		[]databricks.PermissionsChange{removal})
 	noteRateLimit(&annos, rateLimit)
 	if err != nil {
+		gone, confirmErr := securableIsGone(ctx, client, level, change.fullName, change.workspace, err, &annos)
+		if confirmErr != nil {
+			return annos, confirmErr
+		}
+		if gone {
+			annos.Update(&v2.GrantAlreadyRevoked{})
+
+			return annos, nil
+		}
+
 		return annos, change.updateError("revoke", err)
 	}
 	if _, stillHeld := change.matchHeld(result); stillHeld {
@@ -556,4 +609,38 @@ func (o securableOps) revoke(
 // named as missing: the shared one a trust read raises, or a per-level one.
 func isSecurableGoneSentinel(err error) bool {
 	return errors.Is(err, errSecurableGone) || errors.Is(err, errCatalogGone) || errors.Is(err, errMetastoreGone)
+}
+
+// securableIsGone reports whether err proves the securable no longer exists. An
+// unambiguous code settles it alone; a code shared with a workspace that cannot serve
+// the securable is settled by reading it. A refusal of that read leaves the absence
+// unproven, and any other failure of it is returned so its code is not lost.
+func securableIsGone(
+	ctx context.Context,
+	client *databricks.Client,
+	level securableLevel,
+	fullName, workspace string,
+	err error,
+	annos *annotations.Annotations,
+) (bool, error) {
+	if databricks.IsSecurableGone(err, level.goneErrorCodes...) {
+		return true, nil
+	}
+	if level.confirmGone == nil || !databricks.IsSecurableGone(err, level.ambiguousGoneCodes...) {
+		return false, nil
+	}
+
+	gone, confirmErr := level.confirmGone(ctx, client, fullName, workspace, annos)
+	if confirmErr == nil {
+		return gone, nil
+	}
+	if !deniesTrust(confirmErr) {
+		return false, confirmErr
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: could not confirm whether the securable is gone",
+		zap.String("securable", fullName),
+		zap.String("workspace", workspace),
+		zap.Error(confirmErr))
+
+	return false, nil
 }
