@@ -22,6 +22,15 @@ const (
 	azureHost   = "azuredatabricks.net"
 	gcpHost     = "gcp.databricks.com"
 
+	govCloudHost     = "cloud.databricks.us"
+	govCloudDoDHost  = "cloud.databricks.mil"
+	azureGovHost     = "usgov.databricks.azure.us"
+	azureGovFlatHost = "databricks.azure.us"
+	azureChinaHost   = "databricks.azure.cn"
+
+	accountHostPrefix    = "accounts."
+	accountHostDoDPrefix = "accounts-dod."
+
 	// Some of these are case sensitive.
 	usersEndpoint             = "/api/2.0/preview/scim/v2/Users"
 	groupsEndpoint            = "/api/2.0/preview/scim/v2/Groups"
@@ -59,19 +68,111 @@ func hostMatches(hostname, suffix string) bool {
 	return hostname == suffix || strings.HasSuffix(hostname, "."+suffix)
 }
 
-func GetAccountHostname(hostname string) string {
-	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
-	switch {
-	case hostMatches(hostname, azureHost):
-		return "accounts." + azureHost
-	case hostMatches(hostname, gcpHost):
-		return "accounts." + gcpHost
-	case hostMatches(hostname, defaultHost):
-		return "accounts." + defaultHost
-	default:
-		// Unknown hosts have no canonical account suffix, so prefix as given.
-		return "accounts." + hostname
+var ErrHostNotDatabricks = errors.New("host is not a Databricks domain")
+
+var ErrNotAccountHost = errors.New("host is not a Databricks account console host")
+
+var databricksDomains = []string{
+	"databricks.com",
+	"azuredatabricks.net",
+	"databricks.us",
+	"databricks.mil",
+	"databricks.azure.us",
+	"databricks.azure.cn",
+}
+
+var accountHostByZone = []struct {
+	zone        string
+	accountHost string
+}{
+	{govCloudDoDHost, accountHostDoDPrefix + govCloudDoDHost},
+	{govCloudHost, accountHostPrefix + govCloudHost},
+	// azureGovHost sits under azureGovFlatHost, so the longer suffix is tested first.
+	{azureGovHost, accountHostPrefix + azureGovHost},
+	{azureGovFlatHost, accountHostPrefix + azureGovFlatHost},
+	{azureChinaHost, accountHostPrefix + azureChinaHost},
+	{azureHost, accountHostPrefix + azureHost},
+	{gcpHost, accountHostPrefix + gcpHost},
+	{defaultHost, accountHostPrefix + defaultHost},
+}
+
+// Letters may be upper case. Anything else non-ASCII is rejected so ToLower
+// cannot map U+0130 to "i" and dial a different host.
+func isDNSName(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
 	}
+
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || !isAlphaNum(label[0]) || !isAlphaNum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if !isAlphaNum(label[i]) && label[i] != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func isAlphaNum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func ValidateHostname(field, hostname string) (string, error) {
+	host := strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	if host == "" {
+		return "", uhttp.WrapErrors(codes.InvalidArgument,
+			fmt.Sprintf("%s is empty", field),
+			fmt.Errorf("%s is empty", field))
+	}
+
+	if !isDNSName(host) {
+		return "", uhttp.WrapErrors(codes.InvalidArgument,
+			fmt.Sprintf("%s %q: expected a bare DNS hostname", field, hostname),
+			fmt.Errorf("%s is not a bare DNS hostname", field))
+	}
+
+	host = strings.ToLower(host)
+
+	for _, domain := range databricksDomains {
+		if hostMatches(host, domain) {
+			return host, nil
+		}
+	}
+
+	return "", uhttp.WrapErrors(codes.InvalidArgument,
+		fmt.Sprintf("%s %q: expected a host under one of: %s", field, hostname, strings.Join(databricksDomains, ", ")),
+		ErrHostNotDatabricks)
+}
+
+func ValidateAccountHostname(accountHostname string) (string, error) {
+	host, err := ValidateHostname("account-hostname", accountHostname)
+	if err != nil {
+		return "", err
+	}
+
+	if strings.HasPrefix(host, accountHostPrefix) || strings.HasPrefix(host, accountHostDoDPrefix) {
+		return host, nil
+	}
+
+	return "", uhttp.WrapErrors(codes.InvalidArgument,
+		fmt.Sprintf("account-hostname %q: expected a host starting with %q or %q, or leave it unset to derive one from hostname",
+			accountHostname, accountHostPrefix, accountHostDoDPrefix),
+		ErrNotAccountHost)
+}
+
+func GetAccountHostname(hostname string) string {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	for _, zone := range accountHostByZone {
+		if hostMatches(host, zone.zone) {
+			return zone.accountHost
+		}
+	}
+
+	return accountHostPrefix + host
 }
 
 func NewClient(ctx context.Context, httpClient *http.Client, hostname, accountHostname, accountID, baseURL string, auth Auth, excludeWorkspaces []string) (*Client, error) {

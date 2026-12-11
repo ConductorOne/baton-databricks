@@ -67,7 +67,7 @@ func TestPrepareClientAuthSelectsTheCredential(t *testing.T) {
 			cfg.DatabricksClientId = "sp-client-id"
 			cfg.Hostname = "cloud.databricks.com"
 
-			auth := prepareClientAuth(&cfg, tt.authMethod, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "c1-jwt"}))
+			auth := prepareClientAuth(&cfg, tt.authMethod, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "c1-jwt"}), "accounts.cloud.databricks.com")
 			_, federated := auth.(*databricks.TokenFederation)
 			if federated != tt.federated {
 				t.Errorf("prepareClientAuth returned %T, federated = %v, want %v", auth, federated, tt.federated)

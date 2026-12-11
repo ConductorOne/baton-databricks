@@ -57,6 +57,8 @@ func TestGetAccountHostname(t *testing.T) {
 		{"azure mixed case", "MyOrg.AzureDatabricks.net", "accounts.azuredatabricks.net"},
 		{"azure trailing dot", "myorg.azuredatabricks.net.", "accounts.azuredatabricks.net"},
 		{"gcp subdomain", "myorg.gcp.databricks.com", "accounts.gcp.databricks.com"},
+		{"azure government flat zone", "adb-1234567890.5.databricks.azure.us", "accounts.databricks.azure.us"},
+		{"azure government usgov zone", "adb-1234567890.5.usgov.databricks.azure.us", "accounts.usgov.databricks.azure.us"},
 		{"aws workspace host normalises to account host", "dbc-1234abcd.cloud.databricks.com", "accounts.cloud.databricks.com"},
 		{"unknown host falls through unnormalised", "myorg.example.com", "accounts.myorg.example.com"},
 		// CXH-2349: a bare-suffix match would resolve this to the Azure account host.
