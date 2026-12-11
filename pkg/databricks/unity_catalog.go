@@ -269,8 +269,9 @@ func (c *Client) ListSchemas(
 }
 
 // GetSchema (GET /api/2.1/unity-catalog/schemas/{full_name}) reads one schema
-// through workspaceId, which is a deployment name. The full name is dotted. An answer
-// naming another schema, or none, is refused: its owner would be read as this schema's.
+// through workspaceId, which is a deployment name. The full name is dotted.
+// An answer that names another schema, or none, is refused: its owner would
+// be read as this schema's, and that decides the children listing.
 func (c *Client) GetSchema(
 	ctx context.Context,
 	workspaceId, fullName string,
@@ -363,9 +364,8 @@ func (c *Client) ListVolumes(
 }
 
 // ListPermissions (GET /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}).
-// The principal query filters effectively, not literally: an inherited assignment
-// comes back naming the group it is inherited through, so a caller must read every
-// row's privileges and never match on the principal field. Empty lists every row.
+// The principal query filters effectively, so a caller reads every row's privileges
+// and never matches on the principal field. Empty lists every row.
 func (c *Client) ListPermissions(
 	ctx context.Context,
 	workspaceId, securableType, fullName, principal, pageToken string,
@@ -497,9 +497,8 @@ func (c *Client) listEffectivePermissions(
 }
 
 // UpdatePermissions (PATCH /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}).
-// Databricks no-ops a privilege already held or already absent, so the echoed
-// assignments are the only confirmation the change landed — and that echo is
-// itself paginated, so a principal on a later page must not read as success.
+// The echoed assignments are the only confirmation the change landed, and that echo
+// is paginated, so a principal on a later page must not read as success.
 func (c *Client) UpdatePermissions(
 	ctx context.Context,
 	workspaceId, securableType, fullName string,
