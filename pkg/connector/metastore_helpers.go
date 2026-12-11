@@ -328,7 +328,11 @@ func pickReadableWorkspace(
 	usable []databricks.Workspace,
 	annos *annotations.Annotations,
 ) (*databricks.Workspace, error) {
-	if ownsPrincipal(ownPrincipal, owner) {
+	owns, err := ownsMetastore(ctx, client, ownPrincipal, owner, annos)
+	if err != nil {
+		return nil, err
+	}
+	if owns {
 		return &usable[0], nil
 	}
 
@@ -365,11 +369,113 @@ func metastoreGrantsAreTrustworthy(
 	annos *annotations.Annotations,
 ) (bool, error) {
 	// An owner holds every privilege implicitly, which is not reported as a grant.
-	if ownsPrincipal(trust.ownPrincipal, trust.owner) {
-		return true, nil
+	owns, err := ownsMetastore(ctx, client, trust.ownPrincipal, trust.owner, annos)
+	if err != nil || owns {
+		return owns, err
 	}
 
 	return isWorkspaceAdmin(ctx, client, trust.ownPrincipal, trust.workspaceID, annos)
+}
+
+// requireMetastoreOwner refuses a listing the caller does not own.
+// A partial list is HTTP 200, and emitting it would delete what C1 cannot see.
+func requireMetastoreOwner(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, metastoreOwner, listing string,
+	annos *annotations.Annotations,
+) error {
+	owns, err := ownsMetastore(ctx, client, ownPrincipal, metastoreOwner, annos)
+	if err != nil || owns {
+		return err
+	}
+
+	return status.Errorf(codes.PermissionDenied,
+		"databricks-connector: cannot list %s, and Databricks answers a partial list with 200, "+
+			"so reporting it would revoke what ConductorOne cannot see; %s",
+		listing, catalogListRemedy)
+}
+
+// ownsMetastore is true for the owner or a direct member of the owning account group.
+// Nested membership does not count. A sync remembers the answer; provisioning re-reads it.
+func ownsMetastore(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, metastoreOwner string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	if ownsPrincipal(ownPrincipal, metastoreOwner) {
+		return true, nil
+	}
+	if ownPrincipal == "" || metastoreOwner == "" {
+		return false, nil
+	}
+
+	store, syncing := ctx.Value(syncSessionKey{}).(sessions.SessionStore)
+	if !syncing {
+		return readOwningGroupMembership(ctx, client, ownPrincipal, metastoreOwner, annos)
+	}
+	key := "unity-catalog/metastore-owner-member/" + metastoreOwner
+	member, found, err := session.GetJSON[bool](ctx, store, key)
+	if err != nil {
+		return false, fmt.Errorf("databricks-connector: failed to read the metastore owner check for %s: %w", metastoreOwner, err)
+	}
+	if found {
+		return member, nil
+	}
+	member, err = readOwningGroupMembership(ctx, client, ownPrincipal, metastoreOwner, annos)
+	if err != nil {
+		return false, err
+	}
+	if err := session.SetJSON(ctx, store, key, member); err != nil {
+		return false, fmt.Errorf("databricks-connector: failed to store the metastore owner check for %s: %w", metastoreOwner, err)
+	}
+
+	return member, nil
+}
+
+// readOwningGroupMembership reports direct membership in the account group named owner.
+// Any other owner, or a group whose members cannot be read, does not count.
+func readOwningGroupMembership(
+	ctx context.Context,
+	client *databricks.Client,
+	ownPrincipal, owner string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	groupID, rateLimit, err := client.FindGroupID(ctx, "", owner)
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, membershipReadError(ctx, owner, err)
+	}
+	if groupID == "" {
+		return false, nil
+	}
+
+	ownID, err := ownPrincipalScimID(ctx, client, ownPrincipal, annos)
+	if err != nil || ownID == "" {
+		return false, err
+	}
+
+	group, rateLimit, err := client.GetGroupNoCache(ctx, "", groupID)
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, membershipReadError(ctx, owner, err)
+	}
+
+	return slices.ContainsFunc(group.Members, func(member databricks.Member) bool {
+		return member.ID == ownID
+	}), nil
+}
+
+func membershipReadError(ctx context.Context, owner string, err error) error {
+	if !deniesTrust(err) {
+		return fmt.Errorf("databricks-connector: failed to read the members of metastore owner %s: %w", owner, err)
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: the members of the metastore owner cannot be read, so ownership stays unproven",
+		zap.String("owner", owner),
+		zap.Error(err))
+
+	return nil
 }
 
 // ownsPrincipal reports whether name is the service principal the connector
@@ -480,10 +586,111 @@ func ownPrincipalScimID(
 	return id, nil
 }
 
+// managePrivilege is what a trust rule looks for when ownership did not settle it.
+// ALL_PRIVILEGES is deliberately not here: its holder still reads a partial
+// privilege list. The measurement is in docs/docs-info.md.
+var managePrivilege = []string{privilegeManage}
+
+// errSecurableGone reports that the securable a trust read addressed no longer
+// exists. Only a level that names its gone codes can raise it.
+var errSecurableGone = errors.New("securable no longer exists")
+
+// holdsPrivilegeOn reports whether the connector holds one of wanted. A refusal
+// leaves it unproven, and a 404 is left to the level, which owns the gone codes.
+// The read is not cached.
+func holdsPrivilegeOn(
+	ctx context.Context,
+	client *databricks.Client,
+	trust securableTrust,
+	securableType string,
+	wanted []string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	if trust.ownPrincipal == "" || trust.workspace == "" {
+		return false, nil
+	}
+
+	var holds bool
+	rateLimit, err := client.ForEachUncachedPermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
+		func(page []databricks.PrivilegeAssignment) (bool, error) {
+			for _, assignment := range page {
+				for _, privilege := range assignment.Privileges {
+					if slices.Contains(wanted, privilege) {
+						holds = true
+
+						return true, nil
+					}
+				}
+			}
+
+			return false, nil
+		})
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, ownPrivilegeReadError(ctx, "privileges", securableType, trust.fullName, err)
+	}
+
+	return holds, nil
+}
+
+// ownPrivilegeReadError marks a 404 for the caller to classify and treats a refusal as unproven.
+func ownPrivilegeReadError(ctx context.Context, what, securableType, fullName string, err error) error {
+	if apiStatus(err) == http.StatusNotFound {
+		return fmt.Errorf("%w: %w", errTrustRead404, err)
+	}
+	if !deniesTrust(err) {
+		return fmt.Errorf("databricks-connector: failed to read the connector's own %s on %s %s: %w", what, securableType, fullName, err)
+	}
+	ctxzap.Extract(ctx).Debug("databricks-connector: the connector's own "+what+" on the securable cannot be read, so they stay unproven",
+		zap.String("securable_type", securableType),
+		zap.String("securable", fullName),
+		zap.Error(err))
+
+	return nil
+}
+
+// errTrustRead404 marks a trust read that answered 404 and still has to be
+// classified by the level, which is the only holder of the codes that prove
+// the securable is gone.
+var errTrustRead404 = errors.New("trust read answered 404")
+
+// holdsEffectivePrivilegeOn reports whether the connector holds one of wanted on
+// the securable or any parent, which one uncached read answers. A refusal leaves
+// it unproven, and a 404 is left to the level, which owns the gone codes.
+func holdsEffectivePrivilegeOn(
+	ctx context.Context,
+	client *databricks.Client,
+	trust securableTrust,
+	securableType string,
+	wanted []string,
+	annos *annotations.Annotations,
+) (bool, error) {
+	if trust.ownPrincipal == "" || trust.workspace == "" {
+		return false, nil
+	}
+
+	var holds bool
+	rateLimit, err := client.ForEachUncachedEffectivePermissionsPage(ctx, trust.workspace, securableType, trust.fullName, trust.ownPrincipal,
+		func(page []databricks.EffectivePrivilegeAssignment) (bool, error) {
+			// The walk stops on the first page that holds one, so this never
+			// overwrites a hit with a later miss.
+			holds = slices.ContainsFunc(page, func(assignment databricks.EffectivePrivilegeAssignment) bool {
+				return assignment.HoldsAny(wanted)
+			})
+
+			return holds, nil
+		})
+	noteRateLimit(annos, rateLimit)
+	if err != nil {
+		return false, ownPrivilegeReadError(ctx, "effective privileges", securableType, trust.fullName, err)
+	}
+
+	return holds, nil
+}
+
 // assignmentListError explains a failed read of the workspaces a metastore is
-// assigned to, which decides which workspaces its securables are read through.
-// A 404 is not an empty assignment list: the SDK would skip the child List and
-// ConductorOne would delete what it contained.
+// assigned to. A 404 is not an empty assignment list: the SDK would skip the child
+// List and ConductorOne would delete what it contained.
 func assignmentListError(metastoreID string, err error) error {
 	if errors.Is(err, errMetastoreGone) {
 		return uhttp.WrapErrors(codes.FailedPrecondition,
@@ -494,11 +701,9 @@ func assignmentListError(metastoreID string, err error) error {
 		fmt.Sprintf("databricks-connector: failed to list the workspaces assigned to metastore %s", metastoreID), err)
 }
 
-// workspaceForCatalog returns the first in-scope workspace whose catalog listing
-// contains catalogName. None listing it is an error, never an absence: a catalog
-// bound to a workspace outside the sync, or one the connector lost USE_CATALOG
-// on, is not listed either and still exists. Reporting it as gone would delete
-// its subtree on a sync, and confirm a revoke that never happened.
+// workspaceForCatalog returns the first workspace that serves the catalog. A catalog
+// no workspace serves is an error, never an absence, because reporting it gone would
+// delete its subtree.
 func workspaceForCatalog(
 	ctx context.Context,
 	client *databricks.Client,
@@ -531,10 +736,11 @@ func workspaceForCatalog(
 			}
 			return nil, nil, err
 		}
-		if catalog != nil {
-			return &workspace, catalog, nil
+		if catalog == nil {
+			allGone = false
+			continue
 		}
-		allGone = false
+		return &workspace, catalog, nil
 	}
 	if allGone {
 		return nil, nil, errCatalogGone

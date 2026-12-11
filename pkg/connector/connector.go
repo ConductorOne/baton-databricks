@@ -52,6 +52,7 @@ func (d *Databricks) ResourceSyncers(_ context.Context) []connectorbuilder.Resou
 		newRoleBuilder(d.client),
 		newMetastoreBuilder(d.client, d.clientID, workspaces, principals),
 		newCatalogBuilder(d.client, d.clientID, workspaces, principals),
+		newSchemaBuilder(d.client, d.clientID, workspaces, principals),
 	}
 }
 
@@ -83,7 +84,7 @@ func (d *Databricks) Metadata(_ context.Context) (*v2.ConnectorMetadata, error) 
 	return &v2.ConnectorMetadata{
 		DisplayName: "Databricks",
 		Description: "Connector syncing Databricks workspaces, users, groups, service principals and roles to Baton, " +
-			"along with Unity Catalog data assets — metastores and catalogs — and the privileges granted on them",
+			"along with Unity Catalog data assets — metastores, catalogs and schemas — and the privileges granted on them",
 		AccountCreationSchema: &v2.ConnectorAccountCreationSchema{
 			FieldMap: map[string]*v2.ConnectorAccountCreationSchema_Field{
 				"email": {
@@ -151,8 +152,8 @@ func (d *Databricks) Validate(ctx context.Context) (annotations.Annotations, err
 	}
 
 	// Workspace enumeration is the other account-plane call every sync depends on.
-	// Per-workspace probing is deliberately not done here: a workspace the service
-	// principal can't reach is skipped during sync rather than failing validation.
+	// Per-workspace reach is not probed: syncing principals skips a workspace it
+	// cannot reach, a Unity Catalog type does not, so passing is not a promise.
 	annos := annotations.Annotations{}
 	workspaces, rateLimit, err := d.client.ListWorkspaces(ctx)
 	if rateLimit != nil {

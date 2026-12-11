@@ -13,7 +13,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/session"
-	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
@@ -25,13 +24,16 @@ import (
 var _ connectorbuilder.StaticEntitlementSyncerV2 = (*metastoreBuilder)(nil)
 
 type metastoreBuilder struct {
-	securableOps
+	staticSecurableOps
 	// workspaces is the configured allowlist, empty when none was given.
 	workspaces map[string]struct{}
 }
 
 func newMetastoreBuilder(client *databricks.Client, clientID string, workspaces map[string]struct{}, sync syncPrincipals) *metastoreBuilder {
-	return &metastoreBuilder{securableOps: securableOps{client: client, clientID: clientID, sync: sync, level: metastoreLevel}, workspaces: workspaces}
+	return &metastoreBuilder{
+		staticSecurableOps: staticSecurableOps{securableOps{client: client, clientID: clientID, sync: sync, level: metastoreLevel}},
+		workspaces:         workspaces,
+	}
 }
 
 func (m *metastoreBuilder) ResourceType(_ context.Context) *v2.ResourceType {
@@ -158,23 +160,6 @@ func (m *metastoreBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 	return rv, &rs.SyncOpResults{Annotations: annos}, nil
 }
 
-func (m *metastoreBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	grantable := ent.WithGrantableTo(userResourceType, groupResourceType, servicePrincipalResourceType)
-	rv := make([]*v2.Entitlement, 0, len(metastorePrivileges)+1)
-	for _, privilege := range metastorePrivileges {
-		rv = append(rv, ent.NewPermissionEntitlement(nil, privilege,
-			grantable,
-			ent.WithDescription(fmt.Sprintf("%s privilege on a metastore in Databricks", privilege)),
-		))
-	}
-
-	rv = append(rv, ent.NewOwnershipEntitlement(nil, ownerEntitlement,
-		ent.WithDescription("Owns a metastore in Databricks"),
-	))
-
-	return rv, nil, nil
-}
-
 func (m *metastoreBuilder) Entitlements(context.Context, *v2.Resource, rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	return nil, nil, nil
 }
@@ -279,7 +264,10 @@ func (m *metastoreBuilder) entitlementOnLiveRoute(
 	// is a direct Admin of. Either can be withdrawn after the sync that recorded
 	// the route, so the route is kept only when it still reads right now.
 	if workspace != nil {
-		readable := ownsPrincipal(m.clientID, liveOwner)
+		readable, err := ownsMetastore(ctx, m.client, m.clientID, liveOwner, annos)
+		if err != nil {
+			return nil, err
+		}
 		if !readable {
 			readable, err = isWorkspaceAdmin(ctx, m.client, m.clientID, strconv.Itoa(workspace.ID), annos)
 			if err != nil {

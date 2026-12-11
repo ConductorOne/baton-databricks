@@ -69,6 +69,9 @@
               },
               {
                 "permission": "USE_CATALOG"
+              },
+              {
+                "permission": "Metastore admin"
               }
             ]
           },
@@ -103,6 +106,9 @@
           },
           {
             "permission": "USE_CATALOG"
+          },
+          {
+            "permission": "Metastore admin"
           }
         ]
       },
@@ -254,6 +260,85 @@
           }
         ]
       }
+    },
+    {
+      "resourceType": {
+        "id": "schema",
+        "displayName": "Schema",
+        "traits": [
+          "TRAIT_APP"
+        ],
+        "annotations": [
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.OptInRequired"
+          },
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.CapabilityPermissions",
+            "permissions": [
+              {
+                "permission": "unity-catalog"
+              },
+              {
+                "permission": "scim"
+              },
+              {
+                "permission": "access-management"
+              },
+              {
+                "permission": "provisioning"
+              },
+              {
+                "permission": "Account admin"
+              },
+              {
+                "permission": "Workspace admin"
+              },
+              {
+                "permission": "MANAGE"
+              },
+              {
+                "permission": "Metastore admin"
+              }
+            ]
+          },
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.SkipEntitlements"
+          }
+        ]
+      },
+      "capabilities": [
+        "CAPABILITY_SYNC",
+        "CAPABILITY_PROVISION"
+      ],
+      "permissions": {
+        "permissions": [
+          {
+            "permission": "unity-catalog"
+          },
+          {
+            "permission": "scim"
+          },
+          {
+            "permission": "access-management"
+          },
+          {
+            "permission": "provisioning"
+          },
+          {
+            "permission": "Account admin"
+          },
+          {
+            "permission": "Workspace admin"
+          },
+          {
+            "permission": "MANAGE"
+          },
+          {
+            "permission": "Metastore admin"
+          }
+        ]
+      },
+      "optInRequired": true
     },
     {
       "resourceType": {
