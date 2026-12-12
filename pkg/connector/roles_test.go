@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +124,19 @@ func testRoleEntitlement(t *testing.T, workspaceRole bool) *v2.Entitlement {
 	return ent.NewAssignmentEntitlement(r, RoleMemberEntitlement)
 }
 
+// testNumericUser returns a user principal with an all-digit id, the form PatchUser
+// accepts (a Databricks user id is all digits).
+func testNumericUser(t *testing.T) *v2.Resource {
+	t.Helper()
+	r, err := rs.NewUserResource("alice@example.com", userResourceType, "1001", nil,
+		rs.WithParentResourceID(&v2.ResourceId{ResourceType: accountResourceType.Id, Resource: testAccountId}),
+	)
+	if err != nil {
+		t.Fatalf("NewUserResource: %v", err)
+	}
+	return r
+}
+
 func assertNotInWorkspaceError(t *testing.T, err error) {
 	t.Helper()
 	if err == nil {
@@ -212,56 +226,67 @@ func TestRoleGrantGroupPrincipalParsesCompoundID(t *testing.T) {
 
 // TestRoleGrantUserPrincipalStillWorks is the user-principal control (PROV-01): the
 // group-principal fix in roles.go must not change behavior for user principals, which
-// never carry a compound resource id.
+// never carry a compound resource id. Rewritten from a PUT-body pin to a PATCH-body pin
+// as part of retiring the whole-object user PUT (CXH-2568): the user write is now a
+// single-op SCIM PATCH, never a full-object PUT. The user id is numeric (a Databricks user
+// id is all digits), since PatchUser rejects non-numeric ids before any request.
 func TestRoleGrantUserPrincipalStillWorks(t *testing.T) {
-	var capturedPutBody []byte
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
 
 	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/u1":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"u1","userName":"alice@example.com","roles":[]}`))
-		case req.Method == http.MethodPut && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/u1":
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			capturedPutBody = body
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(body)
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"detail":"not found"}`))
 		}
 	})
 
-	_, err := r.Grant(context.Background(), testUser(t), testRoleEntitlement(t, false))
+	_, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, false))
 	if err != nil {
 		t.Fatalf("Grant for user principal failed: %v", err)
 	}
 
-	if capturedPutBody == nil {
-		t.Fatal("expected a PUT request updating the user, got none")
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
 	}
 
-	var put struct {
-		Roles []struct {
-			Value string `json:"value"`
-		} `json:"roles"`
+	if len(capturedPatch.Schemas) != 1 || capturedPatch.Schemas[0] != databricks.PatchOpSchema {
+		t.Errorf("PATCH schemas = %v, want [%s]", capturedPatch.Schemas, databricks.PatchOpSchema)
 	}
-	if err := json.Unmarshal(capturedPutBody, &put); err != nil {
-		t.Fatalf("unmarshal PUT body: %v", err)
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "add" || op.Path != "roles" {
+		t.Errorf("PATCH op = %s %s, want add roles", op.Op, op.Path)
+	}
+	added, ok := op.Value.([]any)
+	if !ok || len(added) != 1 {
+		t.Errorf("PATCH added roles = %+v, want exactly one value", op.Value)
+	} else if entry, ok := added[0].(map[string]any); !ok || entry["value"] != AccountAdminRole {
+		t.Errorf("PATCH added roles = %+v, want only %s", op.Value, AccountAdminRole)
 	}
 
-	found := false
-	for _, role := range put.Roles {
-		if role.Value == AccountAdminRole {
-			found = true
+	raw, err := json.Marshal(capturedPatch)
+	if err != nil {
+		t.Fatalf("marshal PATCH body: %v", err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{`"userName"`, `"emails"`, `"displayName"`, `"active"`, `"groups"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("PATCH body carries full-object field %s: %s", forbidden, body)
 		}
-	}
-	if !found {
-		t.Errorf("PUT body missing the granted role for user principal, roles = %+v", put.Roles)
 	}
 }
 
@@ -380,5 +405,405 @@ func TestRoleGrantsSyncRequestsOnlyRoleAttributes(t *testing.T) {
 	want := []string{"roles", "entitlements", "meta"}
 	if len(groupListAttrs) != 1 || !slices.Equal(groupListAttrs[0], want) {
 		t.Errorf("group list attributes = %v, want a single request with %v", groupListAttrs, want)
+	}
+}
+
+// userWriteCount counts mutating requests (PATCH/PUT/POST) seen by the handler, so the
+// short-circuit tests can prove no write reached the API.
+func userWriteCount(req *http.Request) int {
+	switch req.Method {
+	case http.MethodPatch, http.MethodPut, http.MethodPost:
+		return 1
+	}
+	return 0
+}
+
+// TestUserGrantAlreadyHasReturnsGrantAlreadyExistsNoWrite pins the user Grant short-circuit:
+// a user who already holds the role is answered with GrantAlreadyExists and zero writes.
+func TestUserGrantAlreadyHasReturnsGrantAlreadyExistsNoWrite(t *testing.T) {
+	writes := 0
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		writes += userWriteCount(req)
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/u1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"u1","userName":"alice@example.com","roles":[{"value":"account_admin"}],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	annos, err := r.Grant(context.Background(), testUser(t), testRoleEntitlement(t, false))
+	if err != nil {
+		t.Fatalf("Grant returned error: %v", err)
+	}
+	if !annos.Contains(&v2.GrantAlreadyExists{}) {
+		t.Errorf("Grant annotations = %v, want GrantAlreadyExists", annos)
+	}
+	if writes != 0 {
+		t.Errorf("Grant wrote to the user %d times, want no write", writes)
+	}
+}
+
+// TestUserRevokeAbsentReturnsGrantAlreadyRevokedNoWrite pins the user Revoke short-circuit:
+// a user who does not hold the role is answered with GrantAlreadyRevoked and zero writes,
+// dodging the API's 400 on a remove against an empty attribute.
+func TestUserRevokeAbsentReturnsGrantAlreadyRevokedNoWrite(t *testing.T) {
+	writes := 0
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		writes += userWriteCount(req)
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/u1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"u1","userName":"alice@example.com","roles":[],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	annos, err := r.Revoke(context.Background(), &v2.Grant{Principal: testUser(t), Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke returned error: %v", err)
+	}
+	if !annos.Contains(&v2.GrantAlreadyRevoked{}) {
+		t.Errorf("Revoke annotations = %v, want GrantAlreadyRevoked", annos)
+	}
+	if writes != 0 {
+		t.Errorf("Revoke wrote to the user %d times, want no write", writes)
+	}
+}
+
+// TestUserGrantPATCHRejected400SurfacesError pins the fail-closed case: a 400 from the user
+// PATCH (e.g. the groups-managed-in-account rejection) surfaces as an error carrying the
+// databricks-connector: prefix and wrapping the APIError.
+func TestUserGrantPATCHRejected400SurfacesError(t *testing.T) {
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"Groups attribute cannot be updated as group g1 can only be managed in account"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Grant(context.Background(), testNumericUser(t), testRoleEntitlement(t, false))
+	if err == nil {
+		t.Fatal("Grant succeeded on a rejected PATCH, want error")
+	}
+	if !strings.HasPrefix(err.Error(), "databricks-connector: ") {
+		t.Errorf("error %q lost the databricks-connector: prefix", err)
+	}
+	var apiErr *databricks.APIError
+	if !errors.As(err, &apiErr) {
+		t.Errorf("error %v does not wrap the APIError", err)
+	}
+	if apiErr != nil && apiErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("wrapped APIError.StatusCode = %d, want 400", apiErr.StatusCode)
+	}
+}
+
+// TestRoleRevokeUserPrincipalStillWorks is the revoke-side control for the user write path
+// (plan AC1): a user who HOLDS the account role gets exactly one remove-op SCIM PATCH —
+// never a whole-object PUT — and the Revoke succeeds.
+func TestRoleRevokeUserPrincipalStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[{"value":"account_admin"}],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke for a user holding the role failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Schemas) != 1 || capturedPatch.Schemas[0] != databricks.PatchOpSchema {
+		t.Errorf("PATCH schemas = %v, want [%s]", capturedPatch.Schemas, databricks.PatchOpSchema)
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `roles[value eq "`+AccountAdminRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove roles[value eq %q]", op.Op, op.Path, AccountAdminRole)
+	}
+	if op.Value != nil {
+		t.Errorf("remove op must not carry a value, got %v", op.Value)
+	}
+
+	raw, err := json.Marshal(capturedPatch)
+	if err != nil {
+		t.Fatalf("marshal PATCH body: %v", err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{`"userName"`, `"emails"`, `"displayName"`, `"active"`, `"groups"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("PATCH body carries full-object field %s: %s", forbidden, body)
+		}
+	}
+}
+
+// TestRoleGrantUserWorkspaceEntitlementStillWorks covers the workspace half of the user write
+// path (plan AC1): granting a workspace entitlement PATCHes a single add op on the
+// entitlements attribute over the workspace-plane URL.
+func TestRoleGrantUserWorkspaceEntitlementStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","entitlements":[],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, true))
+	if err != nil {
+		t.Fatalf("Grant of a workspace entitlement failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "add" || op.Path != "entitlements" {
+		t.Errorf("PATCH op = %s %s, want add entitlements", op.Op, op.Path)
+	}
+	added, ok := op.Value.([]any)
+	if !ok || len(added) != 1 {
+		t.Errorf("PATCH added entitlements = %+v, want exactly one value", op.Value)
+	} else if entry, ok := added[0].(map[string]any); !ok || entry["value"] != WorkspaceAccessRole {
+		t.Errorf("PATCH added entitlements = %+v, want only %s", op.Value, WorkspaceAccessRole)
+	}
+}
+
+// TestRoleRevokeUserWorkspaceEntitlementStillWorks covers the workspace half of the user
+// revoke path (plan AC1): revoking a held workspace entitlement PATCHes a single remove op
+// with the filter path form on the entitlements attribute.
+func TestRoleRevokeUserWorkspaceEntitlementStillWorks(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","entitlements":[{"value":"` + WorkspaceAccessRole + `"}],"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/preview/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, true)})
+	if err != nil {
+		t.Fatalf("Revoke of a held workspace entitlement failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `entitlements[value eq "`+WorkspaceAccessRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove entitlements[value eq %q]", op.Op, op.Path, WorkspaceAccessRole)
+	}
+}
+
+// TestUserGrantNoGroupsUserStillSingleOpPatch is the AC3 control: a user WITHOUT account-group
+// membership flows through the same single-op PATCH (the narrowing never broadens), and the
+// GET fixture carries no groups key at all.
+func TestUserGrantNoGroupsUserStillSingleOpPatch(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, false))
+	if err != nil {
+		t.Fatalf("Grant for a no-groups user failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "add" || op.Path != "roles" {
+		t.Errorf("PATCH op = %s %s, want add roles", op.Op, op.Path)
+	}
+	raw, err := json.Marshal(capturedPatch)
+	if err != nil {
+		t.Fatalf("marshal PATCH body: %v", err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{`"userName"`, `"emails"`, `"displayName"`, `"active"`, `"groups"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("PATCH body carries full-object field %s: %s", forbidden, body)
+		}
+	}
+}
+
+// TestUserRevokeNoGroupsUserStillSingleOpPatch is the revoke half of the AC3 no-groups
+// control: a user WITHOUT account-group membership who HOLDS the role still gets exactly one
+// remove-op PATCH.
+func TestUserRevokeNoGroupsUserStillSingleOpPatch(t *testing.T) {
+	numericUser := testNumericUser(t)
+	var capturedPatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":[{"value":"account_admin"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			capturedPatch = &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(capturedPatch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	_, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke for a no-groups user failed: %v", err)
+	}
+
+	if capturedPatch == nil {
+		t.Fatal("expected a PATCH request updating the user, got none")
+	}
+	if len(capturedPatch.Operations) != 1 {
+		t.Fatalf("PATCH operations = %+v, want exactly one op", capturedPatch.Operations)
+	}
+	op := capturedPatch.Operations[0]
+	if op.Op != "remove" || op.Path != `roles[value eq "`+AccountAdminRole+`"]` {
+		t.Errorf("PATCH op = %s %s, want remove roles[value eq %q]", op.Op, op.Path, AccountAdminRole)
+	}
+}
+
+// TestUserGrantThenRevokeWithinCacheTTLRevokesForReal pins the cache-bypassed short-circuit
+// read: a grant followed by a revoke inside the uhttp cache TTL must revoke for real. The
+// revoke's short-circuit GET serves the post-grant user; a cached read would never reach the
+// wire and would misreport GrantAlreadyRevoked while the role stays.
+func TestUserGrantThenRevokeWithinCacheTTLRevokesForReal(t *testing.T) {
+	numericUser := testNumericUser(t)
+	userGets := 0
+	var revokePatch *databricks.PatchRequest
+
+	r := newRoleBuilderWithHandler(t, func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			userGets++
+			roles := "[]"
+			if userGets > 1 {
+				roles = `[{"value":"` + AccountAdminRole + `"}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"1001","userName":"alice@example.com","roles":` + roles + `,"groups":[{"value":"g1","display":"Account Group"}]}`))
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/2.0/accounts/acc-1/scim/v2/Users/1001":
+			p := &databricks.PatchRequest{}
+			if err := json.NewDecoder(req.Body).Decode(p); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(p.Operations) == 1 && p.Operations[0].Op == "remove" {
+				revokePatch = p
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"not found"}`))
+		}
+	})
+
+	if _, err := r.Grant(context.Background(), numericUser, testRoleEntitlement(t, false)); err != nil {
+		t.Fatalf("Grant failed: %v", err)
+	}
+
+	annos, err := r.Revoke(context.Background(), &v2.Grant{Principal: numericUser, Entitlement: testRoleEntitlement(t, false)})
+	if err != nil {
+		t.Fatalf("Revoke failed: %v", err)
+	}
+	if annos.Contains(&v2.GrantAlreadyRevoked{}) {
+		t.Error("Revoke misreported GrantAlreadyRevoked off a stale cached user read")
+	}
+	if userGets != 2 {
+		t.Errorf("user GETs = %d, want 2 (the revoke's short-circuit read must bypass the cache and reach the wire)", userGets)
+	}
+	if revokePatch == nil {
+		t.Fatal("expected a remove-roles PATCH for the revoke, got none — the role would stay")
 	}
 }

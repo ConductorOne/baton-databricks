@@ -210,6 +210,34 @@ func (c *Client) GetUser(
 	*v2.RateLimitDescription,
 	error,
 ) {
+	return c.getUser(ctx, c.Get, workspaceId, userId)
+}
+
+// GetUserNoCache is GetUser that bypasses the uhttp response cache. Reads that decide a
+// write use it, since a cached user can be up to the cache TTL old (same rationale as
+// GetGroupNoCache).
+func (c *Client) GetUserNoCache(
+	ctx context.Context,
+	workspaceId string,
+	userId string,
+) (
+	*User,
+	*v2.RateLimitDescription,
+	error,
+) {
+	return c.getUser(ctx, c.getNoCache, workspaceId, userId)
+}
+
+func (c *Client) getUser(
+	ctx context.Context,
+	get func(context.Context, *url.URL, interface{}, ...Vars) (*v2.RateLimitDescription, error),
+	workspaceId string,
+	userId string,
+) (
+	*User,
+	*v2.RateLimitDescription,
+	error,
+) {
 	var u *url.URL
 	if workspaceId == "" {
 		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), userId)
@@ -218,23 +246,12 @@ func (c *Client) GetUser(
 	}
 
 	var res *User
-	ratelimitData, err := c.Get(ctx, u, &res)
+	ratelimitData, err := get(ctx, u, &res)
 	if err != nil {
 		return nil, ratelimitData, err
 	}
 
 	return res, ratelimitData, nil
-}
-
-func (c *Client) UpdateUser(ctx context.Context, workspaceId string, user *User) (*v2.RateLimitDescription, error) {
-	var u *url.URL
-	if workspaceId == "" {
-		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), user.ID)
-	} else {
-		u = c.workspaceUrl(workspaceId).JoinPath(usersEndpoint, user.ID)
-	}
-
-	return c.Put(ctx, u, user, nil)
 }
 
 // SetUserActive sets the account-level user's active flag with a SCIM PATCH that
@@ -419,6 +436,29 @@ func (c *Client) PatchGroup(ctx context.Context, workspaceId, groupId string, op
 		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountGroupsEndpoint, c.accountId), groupId)
 	} else {
 		u = c.workspaceUrl(workspaceId).JoinPath(groupsEndpoint, groupId)
+	}
+
+	body := PatchRequest{
+		Schemas:    []string{PatchOpSchema},
+		Operations: operations,
+	}
+
+	return c.Patch(ctx, u, body, nil)
+}
+
+// PatchUser applies SCIM PATCH operations to a user, changing only the attributes the
+// operations target. A user ID that is not all digits is rejected before any request,
+// since it would change the URL path.
+func (c *Client) PatchUser(ctx context.Context, workspaceId, userId string, operations ...PatchOperation) (*v2.RateLimitDescription, error) {
+	if err := validateUserID(userId); err != nil {
+		return nil, err
+	}
+
+	var u *url.URL
+	if workspaceId == "" {
+		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountUsersEndpoint, c.accountId), userId)
+	} else {
+		u = c.workspaceUrl(workspaceId).JoinPath(usersEndpoint, userId)
 	}
 
 	body := PatchRequest{
@@ -907,6 +947,36 @@ func (c *Client) ListRuleSets(
 	*v2.RateLimitDescription,
 	error,
 ) {
+	return c.listRuleSets(ctx, c.Get, workspaceId, resourceType, resourceId)
+}
+
+// ListRuleSetsNoCache is ListRuleSets that bypasses the uhttp response cache. Reads that
+// decide a write's outcome must see the current rule sets, not a cached pre-write copy
+// (same rationale as GetGroupNoCache).
+func (c *Client) ListRuleSetsNoCache(
+	ctx context.Context,
+	workspaceId string,
+	resourceType string,
+	resourceId string,
+) (
+	[]RuleSet,
+	*v2.RateLimitDescription,
+	error,
+) {
+	return c.listRuleSets(ctx, c.getNoCache, workspaceId, resourceType, resourceId)
+}
+
+func (c *Client) listRuleSets(
+	ctx context.Context,
+	get func(context.Context, *url.URL, interface{}, ...Vars) (*v2.RateLimitDescription, error),
+	workspaceId string,
+	resourceType string,
+	resourceId string,
+) (
+	[]RuleSet,
+	*v2.RateLimitDescription,
+	error,
+) {
 	var u *url.URL
 	if workspaceId == "" {
 		u = c.accountBaseUrl.JoinPath(fmt.Sprintf(accountRuleSetsEndpoint, c.accountId))
@@ -923,7 +993,7 @@ func (c *Client) ListRuleSets(
 		RuleSets []RuleSet `json:"grant_rules"`
 		Etag     string    `json:"etag"`
 	}
-	ratelimitData, err := c.Get(ctx, u, &res, NewNameVars(resourcePayload, c.etag))
+	ratelimitData, err := get(ctx, u, &res, NewNameVars(resourcePayload, c.etag))
 	if err != nil {
 		return nil, ratelimitData, nameWorkspace403Remedy(workspaceId, err)
 	}
