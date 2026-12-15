@@ -106,13 +106,14 @@ func parseEntitlementPrivilege(entitlementID string) (string, error) {
 	return entitlementID[separator+1:], nil
 }
 
-// matchHeldPrivilege finds the assignment carrying privilege for this principal.
+// matchHeldPrivilege finds the assignment carrying privilege for this principal,
+// or, with an empty privilege, whichever assignment is this principal's.
 // The SCIM id wins; the name is used only when the assignment has no id.
 func matchHeldPrivilege(assignments []databricks.PrivilegeAssignment, scimID, principalName, privilege string) (databricks.PrivilegeAssignment, bool) {
 	var nameOnly databricks.PrivilegeAssignment
 	var sawNameOnly bool
 	for _, assignment := range assignments {
-		if !slices.Contains(assignment.Privileges, privilege) {
+		if privilege != "" && !slices.Contains(assignment.Privileges, privilege) {
 			continue
 		}
 
