@@ -113,11 +113,7 @@ var (
 	volumeResourceType = &v2.ResourceType{
 		Id:          "volume",
 		DisplayName: "Volume",
-		Annotations: annotations.New(
-			&v2.OptInRequired{},
-			&v2.SkipEntitlements{},
-			capabilityPermissions(
-				securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
-		),
+		Annotations: annotationsForStaticSecurableResourceType(
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
 )

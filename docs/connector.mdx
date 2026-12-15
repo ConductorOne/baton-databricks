@@ -62,7 +62,7 @@ records on one of them (`CREATE_CATALOG` on a metastore, `USE_CATALOG` or
 review who holds it, request it, and revoke it for users, groups and service
 principals. A grant held by a group is expandable so C1 can resolve the
 group's members as holders. Ownership is shown as a read-only `owner`
-entitlement — it cannot be granted or revoked through C1. Views, materialized views, metric views and streaming tables are tables; `table_type` picks which privileges can be requested. `ALL_PRIVILEGES` on a view or a metric view, `MODIFY` on a streaming table, and `REFRESH` on a table type that does not support it, are shown when they already exist and cannot be requested. `INSERT`, `UPDATE` and `DELETE` on a table are in Beta at Databricks, and a grant fails on a workspace where they are not enabled.
+entitlement — it cannot be granted or revoked through C1. Views, materialized views, metric views and streaming tables are tables; `table_type` picks which privileges can be requested. `ALL_PRIVILEGES` on a view or a metric view and `MODIFY` on a streaming table are shown when they already exist and cannot be requested. `REFRESH` can be requested only on a materialized view or a streaming table. `INSERT`, `UPDATE` and `DELETE` on a table are in Beta at Databricks, and a grant fails on a workspace where they are not enabled.
 
 <Note>
 The Metastores, Catalogs, Schemas, Tables and Volumes resource types are turned off by default. Turn on the ones you want from the connector's configuration page in C1. Each level syncs under its parent securable, so turn on every level above the one you want; a type whose parent type is off syncs nothing. They all use the same OAuth credentials; no additional configuration fields are needed.
@@ -78,7 +78,7 @@ The Metastores, Catalogs, Schemas, Tables and Volumes resource types are turned 
 - The built-in `system` catalog is never synced, and neither is any other catalog Databricks marks as a system catalog, whoever owns it. Their schemas are not synced either.
 - `information_schema` is skipped in every catalog.
 - C1 shows the privileges assigned directly on each metastore, catalog, schema, table and volume. Databricks passes privileges down the hierarchy, but C1 does not show an inherited privilege on the level below: a user with **SELECT** on a catalog has no **SELECT** grant on its schemas or their tables in C1.
-- C1 identifies a catalog by its name, and a schema, table and volume by their full name (`<catalog>.<schema>`, `<catalog>.<schema>.<name>`). When you rename any of them in Databricks, C1 removes the old resource with its grants and adds a new one. A rename higher up does the same to everything under it, so a catalog rename re-keys its schemas and their tables and volumes.
+- C1 identifies a catalog by its name, and a schema, table and volume by their full name (`<catalog>.<schema>`, `<catalog>.<schema>.<name>`). When you rename any of them in Databricks, C1 removes the old resource with its grants and adds a new one. Renaming a catalog or a schema does the same to everything under it.
 - Revoking **ALL_PRIVILEGES** on a catalog, schema, table or volume removes every privilege the principal holds directly on it, not only **ALL_PRIVILEGES**: Databricks drops the principal's other direct privileges on that securable in the same change. The revoke succeeds, and C1 shows those other grants until the next sync.
 - If a catalog becomes unreachable, access requests can fail until the connector can distinguish deletion from a binding or visibility change. Catalog ownership or **MANAGE** alone cannot prove deletion; that check requires the **Metastore Admin**.
 - Unity Catalog tags are not synced.
@@ -253,9 +253,9 @@ To grant or revoke a schema privilege, the service principal must own the metast
 A service principal that is not the metastore owner fails the sync at catalog listing with `cannot list every catalog of metastore <id>`, and no schema is listed.
 </Warning>
 
-Tables and volumes hang from catalogs, so the catalog rule above decides whether they sync at all: a service principal that does not own the metastore is refused the catalog list before any catalog is emitted, and nothing below it is reached. Owning the metastore is therefore the sync requirement for both types.
+Tables and volumes sync under their schema, so syncing them has the same requirement: the service principal must own the metastore.
 
-To grant or revoke a table or volume privilege, the service principal must own the metastore, the catalog, the schema or the object itself, hold **MANAGE** on the object, on its schema or on its catalog, or be a direct **Admin** of the workspace whose admins group owns the catalog. Ownership counts only when the service principal itself is the owner. A group it belongs to counts only for the metastore. **ALL PRIVILEGES** is not enough. Without **MANAGE** or ownership, the write fails with `cannot read every privilege on table <name> through workspace <workspace>`.
+To grant or revoke a table or volume privilege, the service principal must own the metastore, the catalog, the schema or the object itself, hold **MANAGE** on the object, on its schema or on its catalog, or be a direct **Admin** of the workspace whose admins group owns the catalog. Ownership counts only when the service principal itself is the owner. A group it belongs to counts only for the metastore. **ALL PRIVILEGES** is not enough. Without **MANAGE** or ownership, the grant or revoke fails with `cannot read every privilege on table <name> through workspace <workspace>`, or `cannot read every privilege on volume <name> through workspace <workspace>` for a volume.
 
 **Done.** Here's the set of credentials you'll need when setting up the connector:
 

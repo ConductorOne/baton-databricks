@@ -456,27 +456,25 @@ schema and reads every privilege on each one.
 To grant or revoke a schema privilege, the connector requires the service
 principal to own the metastore, the catalog or the schema. Ownership counts only
 when the service principal itself is the owner. A group it belongs to counts
-only for the metastore. It must also hold `MANAGE` on the
+only for the metastore. Otherwise it must hold `MANAGE` on the
 schema or on the catalog above it, or have Admin assigned directly on the
 workspace whose admins group owns the catalog. `USE_SCHEMA` and
 `ALL_PRIVILEGES` on the catalog do not replace `MANAGE`: without `MANAGE` or
 ownership, the grant or revoke fails with `cannot read every privilege on
 schema <name> through workspace <workspace>`.
 
-Tables and volumes hang from catalogs, so listing the catalogs gates them too: a
-service principal that does not own the metastore is refused that list before
-any catalog is emitted, and nothing under it is reached. Owning the metastore is
-the sync requirement for both types.
+Tables and volumes sync only under a synced schema, so syncing them also
+requires the service principal to own the metastore.
 
 To read a table's or a volume's full grants list, or to grant or revoke one of
 its privileges, the service principal must own the metastore, the catalog, the
 schema or the object itself. Ownership counts only when the service principal
-itself is the owner. A group it belongs to counts only for the metastore. It
-must also hold `MANAGE` on the object, its schema or its
+itself is the owner. A group it belongs to counts only for the metastore.
+Otherwise it must hold `MANAGE` on the object, its schema or its
 catalog, or have Admin assigned directly on the workspace whose admins group
 owns the catalog. `ALL_PRIVILEGES` is not enough. Without `MANAGE` or
-ownership, the write fails with `cannot read every privilege on table <name>
-through workspace <workspace>`.
+ownership, the grant or revoke fails with `cannot read every privilege on
+table <name> through workspace <workspace>`, or `volume <name>` for a volume.
 
 The connector requests the `all-apis` OAuth scope. Each resource type declares
 the scopes, roles and privileges it needs, so `./baton-databricks capabilities`
