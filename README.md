@@ -314,9 +314,10 @@ metastore level.
 
 `ALL_PRIVILEGES` names a set of privileges, not a single privilege. Revoking it
 removes every privilege in the set, including privileges that were granted in
-their own right. The connector reports those grants with the revoke, so C1
-retires them at once on a tenant where connector-reported grant revocation is
-turned on, and shows them until the next sync where it is not. Privileges
+their own right. The connector reports those grants with the revoke. On a
+tenant where connector-reported grant revocation is on, C1 retires them at
+once. It is a per-tenant setting; ask the C1 Support team to turn it on.
+Without it, C1 keeps showing those grants until the next sync. Privileges
 outside the set, such as `MANAGE`, `READ_METADATA` and `EXTERNAL_USE_SCHEMA`,
 are untouched.
 
