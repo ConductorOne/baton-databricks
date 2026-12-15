@@ -121,6 +121,9 @@ func isAlphaNum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
+// ValidateHostname returns hostname lower-cased, without surrounding spaces or a
+// trailing dot, when it is a DNS name under one of databricksDomains. field names
+// the config field in the error.
 func ValidateHostname(field, hostname string) (string, error) {
 	host := strings.TrimSuffix(strings.TrimSpace(hostname), ".")
 	if host == "" {
@@ -148,6 +151,8 @@ func ValidateHostname(field, hostname string) (string, error) {
 		ErrHostNotDatabricks)
 }
 
+// ValidateAccountHostname applies ValidateHostname and also requires the
+// accounts. or accounts-dod. prefix.
 func ValidateAccountHostname(accountHostname string) (string, error) {
 	host, err := ValidateHostname("account-hostname", accountHostname)
 	if err != nil {
@@ -164,6 +169,8 @@ func ValidateAccountHostname(accountHostname string) (string, error) {
 		ErrNotAccountHost)
 }
 
+// GetAccountHostname returns the account console host for a workspace suffix,
+// or accounts.<hostname> for a suffix it does not map.
 func GetAccountHostname(hostname string) string {
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
 	for _, zone := range accountHostByZone {
