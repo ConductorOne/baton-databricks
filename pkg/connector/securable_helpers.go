@@ -524,8 +524,9 @@ func (o securableOps) grant(
 	return annos, nil
 }
 
-// revoke removes one privilege. The pre-read decides GrantAlreadyRevoked and the
-// echo confirms the removal. A securable the trust check proves gone reports the
+// revoke removes one privilege. The pre-read decides GrantAlreadyRevoked, and a
+// privilege it does not find is not sent as a removal. The echo confirms the
+// removal. A securable the trust check proves gone reports the
 // grant already revoked rather than an unreadable securable.
 func (o securableOps) revoke(
 	ctx context.Context,
@@ -568,11 +569,16 @@ func (o securableOps) revoke(
 		return annos, fmt.Errorf("databricks-connector: failed to read privileges on %s %s: %w", level.noun, change.fullName, err)
 	}
 
-	// A missed row can be a partial read, and removing a privilege nobody holds is a no-op.
 	held, ok := change.matchHeld(seen)
+	if !ok {
+		annos.Update(&v2.GrantAlreadyRevoked{})
+
+		return annos, nil
+	}
+
 	removal := databricks.PermissionsChange{Principal: change.principalName, Remove: []string{change.privilege}}
 	switch heldID := held.PrincipalID.String(); {
-	case ok && heldID != "" && heldID != "0":
+	case heldID != "" && heldID != "0":
 		removal = databricks.PermissionsChange{PrincipalID: held.PrincipalID, Remove: []string{change.privilege}}
 	case change.principalName == "":
 		removal = databricks.PermissionsChange{PrincipalID: json.Number(change.scimID), Remove: []string{change.privilege}}
@@ -598,10 +604,6 @@ func (o securableOps) revoke(
 		return annos, status.Errorf(codes.Internal,
 			"databricks-connector: revoking %s on %s %s was accepted but not applied", change.privilege, level.noun, change.fullName)
 	}
-	if !ok {
-		annos.Update(&v2.GrantAlreadyRevoked{})
-	}
-
 	return annos, nil
 }
 

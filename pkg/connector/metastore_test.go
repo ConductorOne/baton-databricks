@@ -857,8 +857,9 @@ func TestMetastoreProvisioningOnADeletedMetastoreWithAProfile(t *testing.T) {
 	}
 }
 
-// A row the pre-read missed may be a partial read, so the removal still goes out.
-func TestMetastoreRevokeWritesWhenThePreReadMissesTheRow(t *testing.T) {
+// The trust check makes the pre-read complete, so a privilege it does not find
+// is already revoked and no removal goes out.
+func TestMetastoreRevokeSkipsTheWriteWhenThePreReadMissesTheRow(t *testing.T) {
 	f := defaultFakeAccount()
 	f.permissions = nil
 	m := newTestMetastoreBuilder(t, f, nil, syncPrincipals{})
@@ -868,20 +869,11 @@ func TestMetastoreRevokeWritesWhenThePreReadMissesTheRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if len(f.patches) != 1 {
-		t.Fatalf("patches = %v, want the removal to go out anyway", f.patches)
-	}
-	if got := f.patches[0]["remove"]; fmt.Sprint(got) != "[CREATE_CATALOG]" {
-		t.Errorf("removal = %v, want CREATE_CATALOG", got)
-	}
-	if got := f.patches[0]["principal"]; fmt.Sprint(got) != "alice@example.com" {
-		t.Errorf("removal addressed %v, want the principal name alice@example.com", got)
-	}
-	if _, byID := f.patches[0]["principal_id"]; byID {
-		t.Errorf("removal = %v, want no principal_id: the pre-read saw no row to take one from", f.patches[0])
+	if len(f.patches) != 0 {
+		t.Errorf("patches = %v, want none", f.patches)
 	}
 	if !annos.Contains(&v2.GrantAlreadyRevoked{}) {
-		t.Error("want GrantAlreadyRevoked: the echo proves the privilege is not held")
+		t.Error("want GrantAlreadyRevoked")
 	}
 }
 
