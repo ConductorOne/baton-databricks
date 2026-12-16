@@ -408,8 +408,8 @@ func (b *tableBuilder) Revoke(ctx context.Context, revoked *v2.Grant) (annotatio
 	}
 
 	// A table recreated under the same name as another type lost the old grants.
-	// Revoke accepts any variant's privilege and still sends the remove. A
-	// privilege the new table does not hold is already revoked only if that call succeeds.
+	// Revoke accepts any variant's privilege. When the pre-read does not find it
+	// held, revoke returns GrantAlreadyRevoked and sends no PATCH.
 	writeAnnos, err := b.withLevel(tableLevel(anyTablePrivileges)).
 		revoke(ctx, revoked.GetPrincipal().GetId(), routed)
 
