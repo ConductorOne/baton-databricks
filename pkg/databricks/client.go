@@ -121,11 +121,25 @@ func isAlphaNum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// ValidateHostname returns hostname lower-cased, without surrounding spaces or a
-// trailing dot, when it is a DNS name under one of databricksDomains. field names
-// the config field in the error.
+// NormalizeHost lower-cases ASCII letters and drops surrounding spaces, a
+// trailing dot and the default HTTPS port. Non-ASCII is left alone: ToLower maps
+// U+0130 to "i", which would turn a rejected name into a valid one.
+func NormalizeHost(host string) string {
+	host = strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, strings.TrimSpace(host))
+	host = strings.TrimSuffix(host, ":443")
+
+	return strings.TrimSuffix(host, ".")
+}
+
+// ValidateHostname returns hostname normalised by NormalizeHost when it is a DNS
+// name under one of databricksDomains. field names the config field in the error.
 func ValidateHostname(field, hostname string) (string, error) {
-	host := strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	host := NormalizeHost(hostname)
 	if host == "" {
 		return "", uhttp.WrapErrors(codes.InvalidArgument,
 			fmt.Sprintf("%s is empty", field),
@@ -137,8 +151,6 @@ func ValidateHostname(field, hostname string) (string, error) {
 			fmt.Sprintf("%s %q: expected a bare DNS hostname", field, hostname),
 			fmt.Errorf("%s is not a bare DNS hostname", field))
 	}
-
-	host = strings.ToLower(host)
 
 	for _, domain := range databricksDomains {
 		if hostMatches(host, domain) {
@@ -172,7 +184,7 @@ func ValidateAccountHostname(accountHostname string) (string, error) {
 // GetAccountHostname returns the account console host for a workspace suffix,
 // or accounts.<hostname> for a suffix it does not map.
 func GetAccountHostname(hostname string) string {
-	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	host := NormalizeHost(hostname)
 	for _, zone := range accountHostByZone {
 		if hostMatches(host, zone.zone) {
 			return zone.accountHost

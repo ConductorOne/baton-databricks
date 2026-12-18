@@ -60,7 +60,10 @@ func TestGetAccountHostname(t *testing.T) {
 		{"azure government flat zone", "adb-1234567890.5.databricks.azure.us", "accounts.databricks.azure.us"},
 		{"azure government usgov zone", "adb-1234567890.5.usgov.databricks.azure.us", "accounts.usgov.databricks.azure.us"},
 		{"aws workspace host normalises to account host", "dbc-1234abcd.cloud.databricks.com", "accounts.cloud.databricks.com"},
-		{"unknown host falls through unnormalised", "myorg.example.com", "accounts.myorg.example.com"},
+		{"govcloud", "abc.cloud.databricks.us", "accounts.cloud.databricks.us"},
+		{"govcloud dod", "abc.cloud.databricks.mil", "accounts-dod.cloud.databricks.mil"},
+		{"azure china", "adb-1.2.databricks.azure.cn", "accounts.databricks.azure.cn"},
+		{"unknown host is lower-cased and trimmed", " MyOrg.Example.com ", "accounts.myorg.example.com"},
 		// CXH-2349: a bare-suffix match would resolve this to the Azure account host.
 		{"azure lookalike does not match", "evilazuredatabricks.net", "accounts.evilazuredatabricks.net"},
 		{"gcp lookalike does not match", "evilgcp.databricks.com", "accounts.evilgcp.databricks.com"},

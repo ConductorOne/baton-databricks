@@ -56,10 +56,13 @@ throwaway CA and a certificate for `localhost`, `*.localhost` and each seeded wo
 The server routes by `Host` header:
 
 - `localhost:8765` is the account API and OAuth host (`--account-hostname`).
-- `BATON_DATABRICKS_ALLOW_ANY_HOST=1` is what lets these hosts be used at all. Without it the
-  connector refuses a hostname outside Databricks' own domains, because both host fields decide
-  where it sends the account credential. It is an environment variable and not a flag, so no
-  connector configuration can turn the check off.
+- `BATON_DATABRICKS_ALLOW_ANY_HOST=1` is what lets these hosts be used at all. It skips every
+  host check on `hostname`, `account-hostname` and `base-url`: the Databricks domains, the bare
+  DNS name and the `accounts.` prefix. `hostname` and `account-hostname` are still trimmed,
+  lower-cased and stripped of `:443` and a trailing dot. Without it the connector refuses a host
+  outside Databricks' own domains, because these fields decide where it sends the account
+  credential. It is an environment variable and not a flag, so no connector configuration can
+  turn the check off.
 - `<deployment_name>.localhost:8765` is that workspace (the connector builds
   `<deployment_name>.<hostname>`). Go resolves any `*.localhost` name to loopback, so no DNS setup
   is needed. An unknown deployment name gets a 404.

@@ -183,9 +183,9 @@ func New(
 
 const envAllowAnyHost = "BATON_DATABRICKS_ALLOW_ANY_HOST"
 
-// allowAnyHost reads the bypass once for both host checks, so neither can drift
-// from the other. ParseBool is what decides: an operator who exports 0 or false
-// means off, and a bare non-empty test would read either as on.
+// allowAnyHost is the one parser behind both host checks, so they cannot drift
+// apart. ParseBool decides: an operator who exports 0 or false means off, and a
+// bare non-empty test would read either as on.
 func allowAnyHost() bool {
 	allow, err := strconv.ParseBool(os.Getenv(envAllowAnyHost))
 	return err == nil && allow
@@ -272,13 +272,16 @@ func prepareClientAuth(cfg *config.Databricks, authMethod string, tokenSource oa
 
 func resolveHosts(cfg *config.Databricks) (string, string, error) {
 	// Environment variable, not a config field: a served config can set any field.
+	// The bypass normalises like production and skips every host check, so the
+	// test server's host:port values pass.
 	if allowAnyHost() {
-		accountHostname := cfg.AccountHostname
+		hostname := databricks.NormalizeHost(cfg.Hostname)
+		accountHostname := databricks.NormalizeHost(cfg.AccountHostname)
 		if accountHostname == "" {
-			accountHostname = databricks.GetAccountHostname(cfg.Hostname)
+			accountHostname = databricks.GetAccountHostname(hostname)
 		}
 
-		return cfg.Hostname, accountHostname, nil
+		return hostname, accountHostname, nil
 	}
 
 	hostname, err := databricks.ValidateHostname("hostname", cfg.Hostname)
@@ -306,7 +309,12 @@ func validateBaseURL(raw string) error {
 	}
 
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	if err != nil {
+		return uhttp.WrapErrors(codes.InvalidArgument,
+			fmt.Sprintf("base-url %q: expected an absolute URL whose host is a Databricks domain", raw),
+			fmt.Errorf("base-url: %w", err))
+	}
+	if u.Hostname() == "" {
 		return uhttp.WrapErrors(codes.InvalidArgument,
 			fmt.Sprintf("base-url %q: expected an absolute URL whose host is a Databricks domain", raw),
 			fmt.Errorf("base-url is not an absolute URL"))
