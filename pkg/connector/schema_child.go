@@ -171,7 +171,7 @@ func pushSchemaChildRoute(
 		catalog, err := catalogThrough(ctx, client, workspace.DeploymentName, metastoreID, catalogName, annos)
 		if err != nil {
 			// A bare 404 reaches the SDK as a warning, so the children would be emitted as
-			// none and C1 would delete them. A workspace that does not serve the catalog says
+			// none and C1 would delete them. A bare 404 or a refusal from one workspace says
 			// nothing about the schema below it, so the walk goes on instead.
 			if errors.Is(err, errCatalogGone) {
 				sawGone = true
@@ -239,7 +239,7 @@ func pushSchemaChildRoute(
 		return nil
 	}
 	if !sawCatalog {
-		// A workspace that does not serve the catalog answers like a gone one.
+		// Every workspace answered that the catalog is gone, with no refusal and no foreign catalog.
 		if sawGone && lastDeny == nil && !sawForeign {
 			return nil
 		}

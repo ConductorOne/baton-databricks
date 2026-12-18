@@ -270,8 +270,10 @@ func (c *Client) ListSchemas(
 
 // GetSchema (GET /api/2.1/unity-catalog/schemas/{full_name}) reads one schema
 // through workspaceId, which is a deployment name. The full name is dotted.
-// An answer that names another schema, or none, is refused: its owner would
-// be read as this schema's, and that decides the children listing.
+// A 404 naming SCHEMA_DOES_NOT_EXIST or CATALOG_DOES_NOT_EXIST is the schema or
+// its catalog not existing, while any other refusal is this workspace not
+// seeing it. An answer that names another schema, or none, is refused: its
+// owner would be read as this schema's, and that decides the children listing.
 func (c *Client) GetSchema(
 	ctx context.Context,
 	workspaceId, fullName string,

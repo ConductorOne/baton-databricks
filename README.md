@@ -388,12 +388,16 @@ A privilege on a metastore, catalog, schema, table or volume can be granted to
 and revoked from a user, group or service principal, except a metastore
 privilege held by the built-in workspace admins group, which is read-only. The
 `owner` entitlement is read-only too: granting or revoking it fails with an
-`InvalidArgument` error.
+`InvalidArgument` error. `ALL_PRIVILEGES` on a view or a metric view and `MODIFY`
+on a streaming table are reported when held and cannot be requested. `REFRESH`
+can be requested only on a materialized view or a streaming table.
 
 Revoking `ALL_PRIVILEGES` removes every privilege the principal holds directly
 on that securable, not only `ALL_PRIVILEGES`: Databricks drops the principal's
 other direct privileges on it in the same change. The revoke reports
 success, and ConductorOne keeps showing those other grants until the next sync.
+If the principal no longer holds `ALL_PRIVILEGES`, the revoke is reported as
+already done and nothing is sent.
 
 If a securable becomes unreachable, provisioning must distinguish deletion from
 a workspace binding or visibility change. Requests can fail with

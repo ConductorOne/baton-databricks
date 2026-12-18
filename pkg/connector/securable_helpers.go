@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -71,17 +70,18 @@ type securableLevel struct {
 	permissionsName func(resourceID string) (string, error)
 
 	// goneErrorCodes are the error_code values Databricks returns when the
-	// securable, or a parent of it, no longer exists. They are the only proof
-	// of absence: an unbound or unprivileged workspace answers 404 too.
+	// securable, or a parent of it, no longer exists. A workspace the catalog
+	// is not bound to refuses with a non-404, so a 404 without one of these
+	// codes proves nothing.
 	goneErrorCodes []string
 
-	// ambiguousGoneCodes are codes a missing securable shares with a workspace
-	// that cannot serve it, so on their own they prove nothing. A level that
-	// names any must also set confirmGone.
+	// ambiguousGoneCodes are codes that do not name the securable itself, so
+	// the level's confirmGone settles them. A level that names any must also
+	// set confirmGone.
 	ambiguousGoneCodes []string
 
-	// confirmGone reads the securable itself to settle an ambiguous code. A
-	// level whose codes are all unambiguous leaves it nil.
+	// confirmGone settles an ambiguous code by reading the securable or its
+	// parent. A level whose codes are all unambiguous leaves it nil.
 	confirmGone func(ctx context.Context, client *databricks.Client, fullName, workspace string,
 		annos *annotations.Annotations) (bool, error)
 
@@ -182,8 +182,7 @@ func trustReadError(
 	if !errors.Is(err, errTrustRead404) {
 		return err
 	}
-	// The code a 404 carries can come from a workspace that cannot serve the
-	// securable, so absence is confirmed by reading the securable itself.
+	// Some codes do not name the securable itself, so confirmGone settles them.
 	gone, confirmErr := securableIsGone(ctx, client, level, fullName, workspace, err, annos)
 	if confirmErr != nil {
 		return confirmErr
@@ -433,7 +432,7 @@ func resolveChange(
 		if !errors.Is(err, errPrincipalNotFound) {
 			return change{}, fmt.Errorf("databricks-connector: failed to resolve principal %s: %w", principalID.GetResource(), err)
 		}
-		// Revoke addresses a vanished principal's rows by id.
+		// A vanished principal's row is matched by the id the pre-read found.
 		if isGrant {
 			return change{}, status.Errorf(codes.NotFound, "databricks-connector: principal %s no longer exists in Databricks", scimID)
 		}
@@ -577,11 +576,8 @@ func (o securableOps) revoke(
 	}
 
 	removal := databricks.PermissionsChange{Principal: change.principalName, Remove: []string{change.privilege}}
-	switch heldID := held.PrincipalID.String(); {
-	case heldID != "" && heldID != "0":
+	if heldID := held.PrincipalID.String(); heldID != "" && heldID != "0" {
 		removal = databricks.PermissionsChange{PrincipalID: held.PrincipalID, Remove: []string{change.privilege}}
-	case change.principalName == "":
-		removal = databricks.PermissionsChange{PrincipalID: json.Number(change.scimID), Remove: []string{change.privilege}}
 	}
 
 	result, rateLimit, err := client.UpdatePermissions(ctx, change.workspace, level.securableType, change.fullName,
@@ -614,9 +610,9 @@ func isSecurableGoneSentinel(err error) bool {
 }
 
 // securableIsGone reports whether err proves the securable no longer exists. An
-// unambiguous code settles it alone; a code shared with a workspace that cannot serve
-// the securable is settled by reading it. A refusal of that read leaves the absence
-// unproven, and any other failure of it is returned so its code is not lost.
+// unambiguous code settles it alone; an ambiguous one is settled by confirmGone. A
+// refusal of that read leaves the absence unproven, and any other failure of it is
+// returned so its code is not lost.
 func securableIsGone(
 	ctx context.Context,
 	client *databricks.Client,

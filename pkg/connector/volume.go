@@ -56,7 +56,7 @@ var volumeLevel = securableLevel{
 	trustRemedy:     volumeTrustRemedy,
 	permissionsName: volumePermissionsName,
 	trusts:          volumeGrantsAreTrustworthy,
-	// None of these codes is taken as proof on its own; confirmGone settles each.
+	// confirmGone settles each code through the parent schema read.
 	ambiguousGoneCodes: []string{errorCodeGenericGone, errorCodeSchemaGone, errorCodeCatalogGone},
 	confirmGone:        volumeIsGone,
 }
