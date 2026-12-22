@@ -40,7 +40,7 @@ While developing the connector, please fill out this form. This information is n
    > | `databricks.azure.cn` | `accounts.databricks.azure.cn` |
    >
    > If sign-in fails, set Account Hostname to the account console you actually
-   > use.
+   > use. A hostname outside this table is refused unless Account Hostname is set.
 
 2. For each item in the list above:
    - How does a user create or look up that credential or info? Please include links to (non-gated) documentation, screenshots (of the UI or of gated docs), or a video of the process.

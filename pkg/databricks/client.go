@@ -72,6 +72,8 @@ var ErrHostNotDatabricks = errors.New("host is not a Databricks domain")
 
 var ErrNotAccountHost = errors.New("host is not a Databricks account console host")
 
+var ErrNoAccountZone = errors.New("hostname is under no known Databricks cloud zone")
+
 var databricksDomains = []string{
 	"databricks.com",
 	"azuredatabricks.net",
@@ -181,17 +183,27 @@ func ValidateAccountHostname(accountHostname string) (string, error) {
 		ErrNotAccountHost)
 }
 
-// GetAccountHostname returns the account console host for a workspace suffix,
-// or accounts.<hostname> for a suffix it does not map.
-func GetAccountHostname(hostname string) string {
+// LookupAccountHostname returns the account console host for a workspace
+// suffix, and false when the suffix sits under no zone in accountHostByZone.
+func LookupAccountHostname(hostname string) (string, bool) {
 	host := NormalizeHost(hostname)
 	for _, zone := range accountHostByZone {
 		if hostMatches(host, zone.zone) {
-			return zone.accountHost
+			return zone.accountHost, true
 		}
 	}
 
-	return accountHostPrefix + host
+	return "", false
+}
+
+// GetAccountHostname returns the account console host for a workspace suffix,
+// or accounts.<hostname> for a suffix it does not map.
+func GetAccountHostname(hostname string) string {
+	if accountHost, ok := LookupAccountHostname(hostname); ok {
+		return accountHost
+	}
+
+	return accountHostPrefix + NormalizeHost(hostname)
 }
 
 func NewClient(ctx context.Context, httpClient *http.Client, hostname, accountHostname, accountID, baseURL string, auth Auth, excludeWorkspaces []string) (*Client, error) {

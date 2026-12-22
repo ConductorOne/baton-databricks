@@ -64,8 +64,10 @@ The server routes by `Host` header:
   credential. It is an environment variable and not a flag, so no connector configuration can
   turn the check off.
 - `<deployment_name>.localhost:8765` is that workspace (the connector builds
-  `<deployment_name>.<hostname>`). Go resolves any `*.localhost` name to loopback, so no DNS setup
-  is needed. An unknown deployment name gets a 404.
+  `<deployment_name>.<hostname>`). Go asks the system resolver for these names. systemd-resolved
+  (GitHub's Ubuntu runners, most desktop Linux) maps `*.localhost` to loopback; elsewhere add
+  `127.0.0.1 ws-alpha.localhost ws-beta.localhost ws-gamma.localhost` to `/etc/hosts`. An unknown
+  deployment name gets a 404.
 
 **macOS:** Go ignores `SSL_CERT_FILE` on macOS and uses the keychain. Either trust the CA in the
 keychain or run the connector in a Linux container.

@@ -290,7 +290,14 @@ func resolveHosts(cfg *config.Databricks) (string, string, error) {
 	}
 
 	if cfg.AccountHostname == "" {
-		return hostname, databricks.GetAccountHostname(hostname), nil
+		accountHostname, ok := databricks.LookupAccountHostname(hostname)
+		if !ok {
+			return "", "", uhttp.WrapErrors(codes.InvalidArgument,
+				fmt.Sprintf("hostname %q: no account console is known for this suffix; use a cloud suffix such as cloud.databricks.com, or set account-hostname", cfg.Hostname),
+				databricks.ErrNoAccountZone)
+		}
+
+		return hostname, accountHostname, nil
 	}
 
 	accountHostname, err := databricks.ValidateAccountHostname(cfg.AccountHostname)
@@ -320,6 +327,8 @@ func validateBaseURL(raw string) error {
 			fmt.Errorf("base-url is not an absolute URL"))
 	}
 
-	_, err = databricks.ValidateHostname("base-url", u.Hostname())
+	// u.Host keeps the port, so base-url refuses a non-default port the same
+	// way hostname does.
+	_, err = databricks.ValidateHostname("base-url", u.Host)
 	return err
 }

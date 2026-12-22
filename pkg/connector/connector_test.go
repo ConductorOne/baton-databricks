@@ -76,12 +76,15 @@ func TestHostRejections(t *testing.T) {
 		{"hostname with scheme", "hostname", "https://cloud.databricks.com", nil},
 		{"hostname non-ascii", "hostname", "\u0130.cloud.databricks.com", nil},
 		{"hostname empty", "hostname", "", nil},
+		{"hostname under no cloud zone", "hostname", "foo.databricks.us", databricks.ErrNoAccountZone},
+		{"hostname bare domain", "hostname", "databricks.com", databricks.ErrNoAccountZone},
 		{"account-hostname not an account host", "account-hostname", "mycompany.cloud.databricks.com", databricks.ErrNotAccountHost},
 		{"account-hostname other domain", "account-hostname", "accounts.evil.com", databricks.ErrHostNotDatabricks},
 		{"account-hostname bare prefix", "account-hostname", "accounts.", databricks.ErrHostNotDatabricks},
 		{"base-url other domain", "base-url", "https://evil.com", databricks.ErrHostNotDatabricks},
 		{"base-url userinfo trick", "base-url", "https://x.cloud.databricks.com@evil.com", databricks.ErrHostNotDatabricks},
 		{"base-url scheme-relative", "base-url", "//evil.com", databricks.ErrHostNotDatabricks},
+		{"base-url other port", "base-url", "https://cloud.databricks.com:8443", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,6 +121,7 @@ func TestHostAccepted(t *testing.T) {
 	}{
 		{"default https port is dropped", "cloud.databricks.com:443", "", "cloud.databricks.com", "accounts.cloud.databricks.com"},
 		{"account default https port is dropped", "cloud.databricks.com", "accounts.cloud.databricks.com:443", "cloud.databricks.com", "accounts.cloud.databricks.com"},
+		{"unmapped suffix with explicit account host", "foo.databricks.us", "accounts.cloud.databricks.us", "foo.databricks.us", "accounts.cloud.databricks.us"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
