@@ -352,14 +352,18 @@ func (r *roleBuilder) Grant(ctx context.Context, principal *v2.Resource, entitle
 
 	switch principal.Id.ResourceType {
 	case userResourceType.Id:
-		u, _, err := r.client.GetUser(ctx, workspaceId, principal.Id.Resource)
+		u, _, err := r.client.GetUserNoCache(ctx, workspaceId, principal.Id.Resource)
 		if err != nil {
 			return nil, principalLookupError(err, "user", principal.Id.Resource, isWorkspaceRole, workspaceId)
 		}
 
-		addPermissions(isWorkspaceRole, &u.Permissions, permissionName)
+		if userHasPermission(u, isWorkspaceRole, permissionName) {
+			return annotations.New(&v2.GrantAlreadyExists{}), nil
+		}
 
-		_, err = r.client.UpdateUser(ctx, workspaceId, u)
+		// Account roles and workspace entitlements are patched onto the user, so only the
+		// new value is written — a whole-object PUT would 400 for users in account groups.
+		_, err = r.client.PatchUser(ctx, workspaceId, u.ID, addValueOp(groupPermissionAttribute(isWorkspaceRole), permissionName))
 		if err != nil {
 			return nil, fmt.Errorf("databricks-connector: failed to add role: %w", err)
 		}
@@ -436,14 +440,21 @@ func (r *roleBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations.
 
 	switch principal.Id.ResourceType {
 	case userResourceType.Id:
-		u, _, err := r.client.GetUser(ctx, workspaceId, principal.Id.Resource)
+		// The short-circuit read decides whether the write happens, so it must bypass the
+		// response cache: a cached pre-grant user would misreport a needed revoke as
+		// GrantAlreadyRevoked while the role stays.
+		u, _, err := r.client.GetUserNoCache(ctx, workspaceId, principal.Id.Resource)
 		if err != nil {
 			return nil, principalLookupError(err, "user", principal.Id.Resource, isWorkspaceRole, workspaceId)
 		}
 
-		removePermissions(isWorkspaceRole, &u.Permissions, permissionName)
+		// The workspace SCIM API answers 400 to a remove on an empty attribute, so a role or
+		// entitlement the user does not have is left as is instead of being patched.
+		if !userHasPermission(u, isWorkspaceRole, permissionName) {
+			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
+		}
 
-		_, err = r.client.UpdateUser(ctx, workspaceId, u)
+		_, err = r.client.PatchUser(ctx, workspaceId, u.ID, removeValueOp(groupPermissionAttribute(isWorkspaceRole), permissionName))
 		if err != nil {
 			return nil, fmt.Errorf("databricks-connector: failed to remove role: %w", err)
 		}
@@ -503,6 +514,15 @@ func groupHasPermission(g *databricks.Group, isWorkspaceRole bool, name string) 
 		return g.HaveEntitlement(name)
 	}
 	return g.HaveRole(name)
+}
+
+// userHasPermission reports whether the user already holds the account role, or the workspace
+// entitlement when isWorkspaceRole is set.
+func userHasPermission(u *databricks.User, isWorkspaceRole bool, name string) bool {
+	if isWorkspaceRole {
+		return u.HaveEntitlement(name)
+	}
+	return u.HaveRole(name)
 }
 
 // principalLookupError explains a failed principal lookup for a role grant or revoke. The workspace

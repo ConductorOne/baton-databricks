@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -390,10 +389,12 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 		return nil, nil
 	}
 
-	// If the entitlement is a role permission entitlement
-	ruleSets, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+	// If the entitlement is a role permission entitlement. The short-circuit read decides
+	// the write's outcome, so it must bypass the uhttp response cache: a cached pre-write
+	// list would pin the pre-grant state and misreport "already has the entitlement".
+	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
-		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	principalID, err := preparePrincipalId(ctx, g.client, workspaceId, principal.Id.ResourceType, principal.Id.Resource)
@@ -441,17 +442,37 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 		})
 	}
 
-	_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId.Resource, ruleSets)
-	if err != nil {
-		var apiErr *databricks.APIError
-		if errors.As(err, &apiErr) {
-			if apiErr.StatusCode == http.StatusConflict {
-				if apiErr.Detail == databricks.AlreadyExists {
-					return nil, nil
-				}
+	// rebase re-applies this grant to a freshly listed rule-set state, so a stale-etag
+	// conflict retry converges instead of burning attempts on the pre-write body.
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != role {
+				continue
+			}
+			if slices.Contains(ruleSet.Principals, principalID) {
+				return fresh
+			}
+			fresh[i].Principals = append(fresh[i].Principals, principalID)
+			return fresh
+		}
+		return append(fresh, databricks.RuleSet{Role: role, Principals: []string{principalID}})
+	}
+
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, rebase, func() (bool, error) {
+		// the read-back decides the write's outcome, so it must bypass the response cache
+		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
+		if err != nil {
+			return false, err
+		}
+		for _, ruleSet := range fresh {
+			if ruleSet.Role == role {
+				return slices.Contains(ruleSet.Principals, principalID), nil
 			}
 		}
-		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return false, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	return nil, nil
@@ -536,9 +557,13 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 		return nil, fmt.Errorf("databricks-connector: role is empty")
 	}
 
-	ruleSets, _, err := g.client.ListRuleSets(ctx, workspaceId, GroupsType, groupId.Resource)
+	// The short-circuit read decides the write's outcome, so it must bypass the uhttp
+	// response cache: a cached pre-write list would pin the pre-revoke state (the role's
+	// rule set without this principal) and misreport GrantAlreadyRevoked with no write —
+	// e.g. a revoke of a grant made seconds earlier, inside the cache TTL.
+	ruleSets, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
 	if err != nil {
-		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return nil, fmt.Errorf("databricks-connector: failed to list rule sets for group %s (principal %s): %w", groupId.Resource, principal.Id.Resource, err)
 	}
 
 	if len(ruleSets) == 0 {
@@ -586,17 +611,43 @@ func (g *groupBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations
 		return nil, nil
 	}
 
-	_, err = g.client.UpdateRuleSets(ctx, workspaceId, GroupsType, groupId.Resource, ruleSets)
-	if err != nil {
-		var apiErr *databricks.APIError
-		if errors.As(err, &apiErr) {
-			if apiErr.StatusCode == http.StatusConflict {
-				if apiErr.Detail == databricks.AlreadyExists {
-					return nil, nil
-				}
+	// rebase re-applies this revoke to a freshly listed rule-set state, so a stale-etag
+	// conflict retry converges instead of burning attempts on the pre-write body.
+	rebase := func(fresh []databricks.RuleSet) []databricks.RuleSet {
+		for i, ruleSet := range fresh {
+			if ruleSet.Role != role {
+				continue
+			}
+			if !slices.Contains(ruleSet.Principals, principalId) {
+				return fresh
+			}
+			if len(ruleSet.Principals) == 1 {
+				return slices.Delete(fresh, i, i+1)
+			}
+			pI := slices.Index(ruleSet.Principals, principalId)
+			fresh[i].Principals = slices.Delete(ruleSet.Principals, pI, pI+1)
+			return fresh
+		}
+		return fresh
+	}
+
+	err = g.updateRuleSetsResolvingConflict(ctx, workspaceId, groupId.Resource, ruleSets, rebase, func() (bool, error) {
+		// the read-back decides the write's outcome, so it must bypass the response cache
+		fresh, _, err := g.client.ListRuleSetsNoCache(ctx, workspaceId, GroupsType, groupId.Resource)
+		if err != nil {
+			return false, err
+		}
+		// already revoked when the principal is no longer in the role's rule set (a rule set
+		// that is gone entirely is also already revoked)
+		for _, ruleSet := range fresh {
+			if ruleSet.Role == role {
+				return !slices.Contains(ruleSet.Principals, principalId), nil
 			}
 		}
-		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (%s): %w", principal.Id.Resource, groupId.Resource, err)
+		return true, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("databricks-connector: failed to update rule sets for group %s (principal %s): %w", groupId.Resource, grant.Principal.Id.Resource, err)
 	}
 
 	return nil, nil
