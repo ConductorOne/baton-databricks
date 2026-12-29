@@ -419,6 +419,27 @@ func (c change) matchHeld(assignments []databricks.PrivilegeAssignment) (databri
 	return matchHeldPrivilege(assignments, c.scimID, c.principalName, c.privilege)
 }
 
+// matchHeldRow finds this principal's assignment whatever it carries.
+func (c change) matchHeldRow(assignments []databricks.PrivilegeAssignment) (databricks.PrivilegeAssignment, bool) {
+	return matchHeldPrivilege(assignments, c.scimID, c.principalName, "")
+}
+
+// collateralRevoked compares the row before the write with the row it echoed,
+// so a removal that took more than it named is reported rather than predicted.
+// A privilege outside offered is left out: C1 has no entitlement to mark.
+func collateralRevoked(before, after []string, revoked string, offered []string) []string {
+	var lost []string
+	for _, privilege := range before {
+		if privilege == revoked || slices.Contains(after, privilege) || !slices.Contains(offered, privilege) {
+			continue
+		}
+
+		lost = append(lost, privilege)
+	}
+
+	return lost
+}
+
 func (c change) updateError(verb string, err error) error {
 	if isForbiddenError(err) {
 		return uhttp.WrapErrors(codes.PermissionDenied,
@@ -527,6 +548,8 @@ func (o securableOps) revoke(
 
 	// A missed row can be a partial read, and removing a privilege nobody holds is a no-op.
 	held, ok := change.matchHeld(seen)
+	// Read even when the privilege is not held: the removal can still take others.
+	heldRow, _ := change.matchHeldRow(seen)
 	removal := databricks.PermissionsChange{Principal: change.principalName, Remove: []string{change.privilege}}
 	switch heldID := held.PrincipalID.String(); {
 	case ok && heldID != "" && heldID != "0":
@@ -547,6 +570,14 @@ func (o securableOps) revoke(
 	}
 	if !ok {
 		annos.Update(&v2.GrantAlreadyRevoked{})
+	}
+	echoed, _ := change.matchHeldRow(result)
+	if lost := collateralRevoked(heldRow.Privileges, echoed.Privileges, change.privilege, level.privileges); len(lost) > 0 {
+		grants := make([]*v2.Grant, 0, len(lost))
+		for _, privilege := range lost {
+			grants = append(grants, grant.NewGrant(entitlement.Resource, privilege, principal))
+		}
+		annos = grant.AppendGrantsRevoked(annos, grants...)
 	}
 
 	return annos, nil
