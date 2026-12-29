@@ -452,6 +452,27 @@ func (c change) matchHeld(assignments []databricks.PrivilegeAssignment) (databri
 	return matchHeldPrivilege(assignments, c.scimID, c.principalName, c.privilege)
 }
 
+// matchHeldRow finds this principal's assignment whatever it carries.
+func (c change) matchHeldRow(assignments []databricks.PrivilegeAssignment) (databricks.PrivilegeAssignment, bool) {
+	return matchHeldPrivilege(assignments, c.scimID, c.principalName, "")
+}
+
+// collateralRevoked compares the row before the write with the row it echoed,
+// so a removal that took more than it named is reported rather than predicted.
+// A privilege outside offered is left out: C1 has no entitlement to mark.
+func collateralRevoked(before, after []string, revoked string, offered []string) []string {
+	var lost []string
+	for _, privilege := range before {
+		if privilege == revoked || slices.Contains(after, privilege) || !slices.Contains(offered, privilege) {
+			continue
+		}
+
+		lost = append(lost, privilege)
+	}
+
+	return lost
+}
+
 func (c change) updateError(verb string, err error) error {
 	if isForbiddenError(err) {
 		return uhttp.WrapErrors(codes.PermissionDenied,
@@ -525,8 +546,9 @@ func (o securableOps) grant(
 
 // revoke removes one privilege. The pre-read decides GrantAlreadyRevoked, and a
 // privilege it does not find is not sent as a removal. The echo confirms the
-// removal. A securable the trust check proves gone reports the
-// grant already revoked rather than an unreadable securable.
+// removal, and any other privilege it took is reported as GrantsRevoked. A
+// securable the trust check proves gone reports the grant already revoked rather
+// than an unreadable securable.
 func (o securableOps) revoke(
 	ctx context.Context,
 	principal *v2.ResourceId,
@@ -575,6 +597,7 @@ func (o securableOps) revoke(
 		return annos, nil
 	}
 
+	heldRow, _ := change.matchHeldRow(seen)
 	removal := databricks.PermissionsChange{Principal: change.principalName, Remove: []string{change.privilege}}
 	if heldID := held.PrincipalID.String(); heldID != "" && heldID != "0" {
 		removal = databricks.PermissionsChange{PrincipalID: held.PrincipalID, Remove: []string{change.privilege}}
@@ -600,6 +623,15 @@ func (o securableOps) revoke(
 		return annos, status.Errorf(codes.Internal,
 			"databricks-connector: revoking %s on %s %s was accepted but not applied", change.privilege, level.noun, change.fullName)
 	}
+	echoed, _ := change.matchHeldRow(result)
+	if lost := collateralRevoked(heldRow.Privileges, echoed.Privileges, change.privilege, level.privileges); len(lost) > 0 {
+		grants := make([]*v2.Grant, 0, len(lost))
+		for _, privilege := range lost {
+			grants = append(grants, grant.NewGrant(entitlement.Resource, privilege, principal))
+		}
+		annos = grant.AppendGrantsRevoked(annos, grants...)
+	}
+
 	return annos, nil
 }
 
