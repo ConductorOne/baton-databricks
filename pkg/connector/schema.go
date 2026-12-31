@@ -151,7 +151,11 @@ func schemaResource(
 		nil,
 		rs.WithResourceProfile(profile),
 		rs.WithParentResourceID(parent),
-		rs.WithAnnotation(&v2.RawId{Id: resourceID}),
+		rs.WithAnnotation(
+			&v2.ChildResourceType{ResourceTypeId: tableResourceType.Id},
+			&v2.ChildResourceType{ResourceTypeId: volumeResourceType.Id},
+			&v2.RawId{Id: resourceID},
+		),
 	)
 }
 
@@ -293,6 +297,37 @@ func (b *schemaBuilder) pushRoute(
 	bag.Push(pagination.PageState{ResourceTypeID: schemaResourceType.Id, ResourceID: string(encoded)})
 
 	return nil
+}
+
+// errSchemaGone marks a schema Databricks named as missing.
+var errSchemaGone = errors.New("schema no longer exists")
+
+// schemaThrough reads one schema through workspace. It reports errSchemaGone when
+// Databricks names the schema itself missing, which proves nothing on its own. Every
+// other refusal leaves the schema unknown: read as empty, C1 deletes its children.
+func schemaThrough(
+	ctx context.Context,
+	client *databricks.Client,
+	workspace, catalogName, schemaName string,
+	annos *annotations.Annotations,
+) (*databricks.Schema, error) {
+	fullName := catalogName + schemaNameSeparator + schemaName
+	schema, rateLimit, err := client.GetSchema(ctx, workspace, fullName)
+	noteRateLimit(annos, rateLimit)
+	switch {
+	case err == nil:
+	case databricks.IsSecurableGone(err, errorCodeSchemaGone):
+		return nil, errSchemaGone
+	case status.Code(err) == codes.InvalidArgument:
+		// The answer does not describe the schema asked for.
+		return nil, err
+	default:
+		return nil, refuseUnreadable(fmt.Sprintf(
+			"databricks-connector: schema %s cannot be read through workspace %s, "+
+				"so its tables and volumes are unknown", fullName, workspace), err)
+	}
+
+	return schema, nil
 }
 
 // schemaListingError fails the list. NotFound is a warning, so the SDK would

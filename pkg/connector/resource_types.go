@@ -102,4 +102,18 @@ var (
 		Annotations: annotationsForStaticSecurableResourceType(
 			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
 	}
+
+	tableResourceType = &v2.ResourceType{
+		Id:          "table",
+		DisplayName: "Table",
+		Annotations: annotationsForSecurableResourceType(
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
+	}
+
+	volumeResourceType = &v2.ResourceType{
+		Id:          "volume",
+		DisplayName: "Volume",
+		Annotations: annotationsForStaticSecurableResourceType(
+			securablePermissions(privilegeManage, permissionMetastoreAdmin)...),
+	}
 )

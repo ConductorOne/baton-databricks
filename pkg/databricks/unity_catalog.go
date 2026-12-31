@@ -26,6 +26,12 @@ const (
 	// https://docs.databricks.com/api/workspace/schemas/list
 	unityCatalogSchemasEndpoint = "/api/2.1/unity-catalog/schemas"
 
+	// https://docs.databricks.com/api/workspace/tables/list
+	unityCatalogTablesEndpoint = "/api/2.1/unity-catalog/tables"
+
+	// https://docs.databricks.com/api/workspace/volumes/list
+	unityCatalogVolumesEndpoint = "/api/2.1/unity-catalog/volumes"
+
 	// GET https://docs.databricks.com/api/workspace/grants/get
 	// PATCH https://docs.databricks.com/api/workspace/grants/update
 	unityCatalogPermissionsEndpoint = "/api/2.1/unity-catalog/permissions"
@@ -41,6 +47,8 @@ const (
 	SecurableMetastore = "metastore"
 	SecurableCatalog   = "catalog"
 	SecurableSchema    = "schema"
+	SecurableTable     = "table"
+	SecurableVolume    = "volume"
 
 	// The permissions endpoint rejects any max_results from 1 to 149 with a 400.
 	// Zero selects the paginated response that replaces the unpaginated form.
@@ -124,14 +132,78 @@ func (c *Client) ListCatalogs(
 	return res.Catalogs, res.NextPageToken, ratelimitData, nil
 }
 
+// GetVolume (GET /api/2.1/unity-catalog/volumes/{full_name}) reads one volume through
+// workspaceId, which is a deployment name. It is what separates a missing volume from
+// an unreachable workspace, which the permissions endpoint answers alike.
+func (c *Client) GetVolume(
+	ctx context.Context,
+	workspaceId, fullName string,
+) (
+	*Volume,
+	*v2.RateLimitDescription,
+	error,
+) {
+	var res Volume
+
+	if fullName == "" {
+		return nil, nil, invalidArgument("volume full name is required")
+	}
+
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogVolumesEndpoint, url.PathEscape(fullName))
+	if !addressesSecurable(u, "/"+fullName) {
+		return nil, nil, invalidArgument("cannot address volume %q: the name does not survive URL assembly", fullName)
+	}
+
+	ratelimitData, err := c.Get(ctx, u, &res)
+	if err != nil {
+		return nil, ratelimitData, nameWorkspace403Remedy(workspaceId, fmt.Errorf("failed to read volume %s: %w", fullName, err))
+	}
+
+	if res.FullName != fullName {
+		return nil, ratelimitData, invalidArgument("asked Databricks for volume %q and it answered with %q", fullName, res.FullName)
+	}
+
+	return &res, ratelimitData, nil
+}
+
+// GetTable (GET /api/2.1/unity-catalog/tables/{full_name}) reads one table through
+// workspaceId, which is a deployment name. It answers the owner, which decides whether
+// the privilege list is complete, and table_type, which decides the privilege set.
+func (c *Client) GetTable(
+	ctx context.Context,
+	workspaceId, fullName string,
+) (
+	*Table,
+	*v2.RateLimitDescription,
+	error,
+) {
+	var res Table
+
+	if fullName == "" {
+		return nil, nil, invalidArgument("table full name is required")
+	}
+
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogTablesEndpoint, url.PathEscape(fullName))
+	if !addressesSecurable(u, "/"+fullName) {
+		return nil, nil, invalidArgument("cannot address table %q: the name does not survive URL assembly", fullName)
+	}
+
+	ratelimitData, err := c.Get(ctx, u, &res)
+	if err != nil {
+		return nil, ratelimitData, nameWorkspace403Remedy(workspaceId, fmt.Errorf("failed to read table %s: %w", fullName, err))
+	}
+
+	if res.FullName != fullName {
+		return nil, ratelimitData, invalidArgument("asked Databricks for table %q and it answered with %q", fullName, res.FullName)
+	}
+
+	return &res, ratelimitData, nil
+}
+
 // GetCatalog (GET /api/2.1/unity-catalog/catalogs/{name}) reads one catalog
 // through workspaceId, which is a deployment name. It answers what draining
 // ListCatalogs cannot: a 404 naming CATALOG_DOES_NOT_EXIST is the catalog not
 // existing, while any other refusal is this workspace not seeing it.
-// The name is checked against the assembled URL for the same reason
-// permissionsUrl checks it: a name holding "?", "#" or "%" would otherwise
-// address a different catalog, and a caller that writes to what comes back
-// would write to that one.
 func (c *Client) GetCatalog(
 	ctx context.Context,
 	workspaceId, name string,
@@ -146,7 +218,7 @@ func (c *Client) GetCatalog(
 		return nil, nil, invalidArgument("catalog name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogCatalogsEndpoint, name)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogCatalogsEndpoint, url.PathEscape(name))
 	if !addressesSecurable(u, "/"+name) {
 		return nil, nil, invalidArgument("cannot address catalog %q: the name does not survive URL assembly", name)
 	}
@@ -165,6 +237,7 @@ func (c *Client) GetCatalog(
 
 // ListSchemas (GET /api/2.1/unity-catalog/schemas?catalog_name=) reads one page of
 // the schemas of catalogName, through workspaceId, which is a deployment name.
+// Unlike the catalogs listing, this one pages, so the cursor is passed through.
 func (c *Client) ListSchemas(
 	ctx context.Context,
 	workspaceId, catalogName, pageToken string,
@@ -193,6 +266,10 @@ func (c *Client) ListSchemas(
 
 // GetSchema (GET /api/2.1/unity-catalog/schemas/{full_name}) reads one schema
 // through workspaceId, which is a deployment name. The full name is dotted.
+// A 404 naming SCHEMA_DOES_NOT_EXIST or CATALOG_DOES_NOT_EXIST is the schema or
+// its catalog not existing, while any other refusal is this workspace not
+// seeing it. An answer that names another schema, or none, is refused: its
+// owner would be read as this schema's, and that decides the children listing.
 func (c *Client) GetSchema(
 	ctx context.Context,
 	workspaceId, fullName string,
@@ -207,7 +284,7 @@ func (c *Client) GetSchema(
 		return nil, nil, invalidArgument("schema full name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogSchemasEndpoint, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogSchemasEndpoint, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+fullName) {
 		return nil, nil, invalidArgument("cannot address schema %q: the name does not survive URL assembly", fullName)
 	}
@@ -217,11 +294,71 @@ func (c *Client) GetSchema(
 		return nil, ratelimitData, nameWorkspace403Remedy(workspaceId, fmt.Errorf("failed to read schema %s: %w", fullName, err))
 	}
 
-	if res.FullName != "" && res.FullName != fullName {
+	if res.FullName != fullName {
 		return nil, ratelimitData, invalidArgument("asked Databricks for schema %q and it answered with %q", fullName, res.FullName)
 	}
 
 	return &res, ratelimitData, nil
+}
+
+// ListTables (GET /api/2.1/unity-catalog/tables?catalog_name=&schema_name=) pages
+// the tables, views and materialized views in a schema.
+func (c *Client) ListTables(
+	ctx context.Context,
+	workspaceId, catalogName, schemaName, pageToken string,
+	maxResults uint,
+) (
+	[]Table,
+	string,
+	*v2.RateLimitDescription,
+	error,
+) {
+	var res tablesResponse
+
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogTablesEndpoint)
+	ratelimitData, err := c.Get(ctx, u, &res, &unityCatalogVars{
+		catalogName: catalogName,
+		schemaName:  schemaName,
+		maxResults:  &maxResults,
+		pageToken:   pageToken,
+		// Without this the listing carries every column and property of every
+		// table, which is the bulk of the response and none of it is read here.
+		omitTablePayload: true,
+	})
+	if err != nil {
+		return nil, "", ratelimitData, nameWorkspace403Remedy(workspaceId,
+			fmt.Errorf("failed to list tables in schema %s.%s: %w", catalogName, schemaName, err))
+	}
+
+	return res.Tables, res.NextPageToken, ratelimitData, nil
+}
+
+// ListVolumes (GET /api/2.1/unity-catalog/volumes?catalog_name=&schema_name=) pages a schema's volumes.
+func (c *Client) ListVolumes(
+	ctx context.Context,
+	workspaceId, catalogName, schemaName, pageToken string,
+	maxResults uint,
+) (
+	[]Volume,
+	string,
+	*v2.RateLimitDescription,
+	error,
+) {
+	var res volumesResponse
+
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogVolumesEndpoint)
+	ratelimitData, err := c.Get(ctx, u, &res, &unityCatalogVars{
+		catalogName: catalogName,
+		schemaName:  schemaName,
+		maxResults:  &maxResults,
+		pageToken:   pageToken,
+	})
+	if err != nil {
+		return nil, "", ratelimitData, nameWorkspace403Remedy(workspaceId,
+			fmt.Errorf("failed to list volumes in schema %s.%s: %w", catalogName, schemaName, err))
+	}
+
+	return res.Volumes, res.NextPageToken, ratelimitData, nil
 }
 
 // ListPermissions (GET /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}).
@@ -465,14 +602,14 @@ func (c *Client) updatePermissions(
 	return ratelimitData, nil
 }
 
-// A name that does not survive URL assembly addresses a different securable,
-// which on a PATCH writes someone else's permissions.
+// permissionsUrl refuses a name JoinPath would resolve away: the request, a PATCH
+// included, would go to a parent path.
 func (c *Client) permissionsUrl(endpoint, workspaceId, securableType, fullName string) (*url.URL, error) {
 	if securableType == "" || fullName == "" {
 		return nil, invalidArgument("securable type and full name are required, got %q and %q", securableType, fullName)
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(endpoint, securableType, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(endpoint, securableType, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+securableType+"/"+fullName) {
 		return nil, invalidArgument("cannot address %s %q: the name does not survive URL assembly", securableType, fullName)
 	}
@@ -480,19 +617,9 @@ func (c *Client) permissionsUrl(endpoint, workspaceId, securableType, fullName s
 	return u, nil
 }
 
-// JoinPath reads each element as pre-escaped, so a bare "%" in a name drops the
-// whole path, and the request layer's unescape round trip then turns a "?" into
-// a query string and a "#" into a fragment.
+// JoinPath reads each element as pre-escaped, so a name goes in through
+// url.PathEscape. That leaves "." and ".." alone, and JoinPath resolves both
+// away, so the assembled path is checked to still end in the name.
 func addressesSecurable(u *url.URL, suffix string) bool {
-	unescaped, err := url.PathUnescape(u.String())
-	if err != nil {
-		return false
-	}
-
-	sent, err := url.Parse(unescaped)
-	if err != nil {
-		return false
-	}
-
-	return sent.RawQuery == "" && sent.Fragment == "" && strings.HasSuffix(sent.Path, suffix)
+	return strings.HasSuffix(u.Path, suffix)
 }
