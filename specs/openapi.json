@@ -298,74 +298,18 @@
           }
         }
       },
-      "put": {
-        "operationId": "updateAccountUser",
-        "summary": "Replace an account user",
-        "externalDocs": {
-          "description": "Databricks API reference",
-          "url": "https://docs.databricks.com/api/scim/v1/update-account-user"
-        },
-        "x-source": {
-          "client": [
-            "Client.UpdateUser"
-          ]
-        },
-        "tags": [
-          "users"
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/accountId"
-          },
-          {
-            "$ref": "#/components/parameters/id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/User"
-              }
-            }
-          },
-          "description": "Whole-object replace, built by the role Grant/Revoke read-modify-write (`roleBuilder.Grant` / `roleBuilder.Revoke`). `active` is `omitempty` in the Go struct, so `active:false` is not serialized."
-        },
-        "responses": {
-          "200": {
-            "description": "Success; the documented body is `{}`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "Empty JSON object; the connector ignores the body."
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "Success with no body (zero bytes). The client does not decode the body of write calls."
-          },
-          "4XX": {
-            "$ref": "#/components/responses/Error"
-          },
-          "5XX": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      },
       "patch": {
         "operationId": "patchAccountUser",
         "summary": "Patch an account user (enable/disable)",
-        "description": "Backs the `enable_user` / `disable_user` actions (`Databricks.setUserActive` in `pkg/connector`). Idempotent; no preflight GET.",
+"description": "Backs the `enable_user` / `disable_user` actions (`Client.SetUserActive`) and the account-plane role grant/revoke writes (`Client.PatchUser` called from `roleBuilder.Grant` / `roleBuilder.Revoke` in `pkg/connector/roles.go`), each write a single add/remove SCIM PATCH operation on the roles/entitlements attribute. Idempotent; no preflight GET.",
         "externalDocs": {
           "description": "Databricks API reference",
           "url": "https://docs.databricks.com/api/scim/v1/patch-account-user"
         },
         "x-source": {
           "client": [
-            "Client.SetUserActive"
+            "Client.SetUserActive",
+            "Client.PatchUser"
           ]
         },
         "tags": [
@@ -388,7 +332,7 @@
               }
             }
           },
-          "description": "The connector sends exactly one operation: `{\"op\":\"replace\",\"path\":\"active\",\"value\":<bool>}`. `SetUserActive` rejects a non-numeric `id` before any request."
+          "description": "The connector sends exactly one operation per write: `{\"op\":\"replace\",\"path\":\"active\",\"value\":<bool>}`, an add `{\"op\":\"add\",\"path\":\"roles\",\"value\":[{\"value\":\"<permission-name>\"}]}`, or a remove `{\"op\":\"remove\",\"path\":\"roles[value eq \\\"<permission-name>\\\"]\"}` with no value (account groups keep roles in the `roles` attribute). `SetUserActive` and `PatchUser` reject a non-numeric `id` before any request."
         },
         "responses": {
           "200": {
@@ -1337,59 +1281,6 @@
           }
         }
       },
-      "put": {
-        "operationId": "updateWorkspaceUser",
-        "summary": "Replace a workspace user",
-        "externalDocs": {
-          "description": "Databricks API reference",
-          "url": "https://docs.databricks.com/api/scim/v1/update-user"
-        },
-        "x-source": {
-          "client": [
-            "Client.UpdateUser"
-          ]
-        },
-        "tags": [
-          "users"
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/User"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Success; the documented body is `{}`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "Empty JSON object; the connector ignores the body."
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "Success with no body (zero bytes). The client does not decode the body of write calls."
-          },
-          "4XX": {
-            "$ref": "#/components/responses/Error"
-          },
-          "5XX": {
-            "$ref": "#/components/responses/Error"
-          }
-        }
-      },
       "servers": [
         {
           "url": "https://{deploymentName}.{hostname}",
@@ -1405,7 +1296,51 @@
             }
           }
         }
-      ]
+      ],
+      "patch": {
+        "operationId": "patchWorkspaceUser",
+        "summary": "Patch a workspace user",
+"description": "Backs the role grant/revoke writes for workspace users (`Client.PatchUser` called from `roleBuilder.Grant` / `roleBuilder.Revoke` in `pkg/connector/roles.go`), each write a single add/remove SCIM PATCH operation on the roles/entitlements attribute. Idempotent; no preflight GET.",
+        "externalDocs": {
+          "description": "Databricks API reference",
+          "url": "https://docs.databricks.com/api/scim/v1/workspace-user#patchuser"
+        },
+        "x-source": {
+          "client": [
+            "Client.PatchUser"
+          ]
+        },
+        "tags": [
+          "users"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchRequest"
+              }
+            }
+          },
+          "description": "The connector sends exactly one operation per write: an add `{\"op\":\"add\",\"path\":\"entitlements\",\"value\":[{\"value\":\"<permission-name>\"}]}` or a remove `{\"op\":\"remove\",\"path\":\"entitlements[value eq \\\"<permission-name>\\\"]\"}` with no value (workspace groups keep roles in the `entitlements` attribute). `PatchUser` rejects a non-numeric `id` before any request."
+        },
+        "responses": {
+          "204": {
+            "description": "Success with no body (zero bytes). The client does not decode the body of write calls."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     },
     "/api/2.0/preview/scim/v2/Groups": {
       "get": {

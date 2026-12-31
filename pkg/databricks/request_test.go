@@ -2,8 +2,10 @@ package databricks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -227,4 +229,64 @@ func TestErrorBodyNotJSON(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPatchUser checks a user SCIM PATCH hits the right URL on both account and workspace
+// planes and that a non-numeric user id is rejected before any request.
+func TestPatchUser(t *testing.T) {
+	tests := []struct {
+		name        string
+		workspaceId string
+		wantPath    string
+	}{
+		{name: "account plane", workspaceId: "", wantPath: "/api/2.0/accounts/acc-1/scim/v2/Users/42"},
+		{name: "workspace plane", workspaceId: "ws1", wantPath: "/api/2.0/preview/scim/v2/Users/42"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath string
+			var gotBody []byte
+			c := newServerClient(t, func(w http.ResponseWriter, req *http.Request) {
+				gotMethod, gotPath = req.Method, req.URL.Path
+				gotBody, _ = io.ReadAll(req.Body)
+				w.WriteHeader(http.StatusNoContent)
+			})
+
+			_, err := c.PatchUser(context.Background(), tc.workspaceId, "42", PatchOperation{Op: "add", Path: "roles", Value: []PermissionValue{{Value: "account_admin"}}})
+			if err != nil {
+				t.Fatalf("PatchUser returned error: %v", err)
+			}
+
+			if gotMethod != http.MethodPatch || gotPath != tc.wantPath {
+				t.Errorf("request = %s %s, want PATCH %s", gotMethod, gotPath, tc.wantPath)
+			}
+
+			var body PatchRequest
+			if err := json.Unmarshal(gotBody, &body); err != nil {
+				t.Fatalf("unmarshal PATCH body %s: %v", gotBody, err)
+			}
+			if len(body.Schemas) != 1 || body.Schemas[0] != PatchOpSchema {
+				t.Errorf("schemas = %v, want [%s]", body.Schemas, PatchOpSchema)
+			}
+			if len(body.Operations) != 1 || body.Operations[0].Op != "add" || body.Operations[0].Path != "roles" {
+				t.Errorf("operations = %+v, want a single roles add", body.Operations)
+			}
+		})
+	}
+
+	t.Run("non-numeric user id rejected before any request", func(t *testing.T) {
+		requests := 0
+		c := newServerClient(t, func(http.ResponseWriter, *http.Request) {
+			requests++
+		})
+
+		_, err := c.PatchUser(context.Background(), "", "alice@example.com", PatchOperation{Op: "add", Path: "roles", Value: []PermissionValue{{Value: "account_admin"}}})
+		if err == nil {
+			t.Fatal("PatchUser accepted a non-numeric user id")
+		}
+		if requests != 0 {
+			t.Errorf("non-numeric user id triggered %d HTTP requests, want 0", requests)
+		}
+	})
 }
