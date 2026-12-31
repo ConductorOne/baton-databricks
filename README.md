@@ -164,7 +164,7 @@ and the resulting token is used for both account and workspace APIs.
 
 ### Validation
 
-Either method requires a reachable account API. If the account API check fails
+Every method requires a reachable account API. If the account API check fails
 at startup, the connector fails validation rather than falling back to a
 workspace-only sync, even when `--workspaces` is set.
 
@@ -408,8 +408,7 @@ privilege held by the built-in workspace admins group, which is read-only. The
 `InvalidArgument` error. `ALL_PRIVILEGES` on a view or a metric view and `MODIFY`
 on a streaming table are reported when held and cannot be requested. `REFRESH`
 can be requested only on a materialized view or a streaming table. `INSERT`,
-`UPDATE` and `DELETE` on a table are in Beta at Databricks, and a grant fails on
-a workspace where they are not enabled.
+`UPDATE` and `DELETE` on a table are in Beta at Databricks.
 
 A foreign table syncs as a table. The connector does not offer `DELETE`,
 `INSERT`, `MODIFY` or `UPDATE` on it, and does not report one that a principal
