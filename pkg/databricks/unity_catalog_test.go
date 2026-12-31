@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -118,17 +119,16 @@ func TestListCatalogsCanIncludeUnboundCatalogs(t *testing.T) {
 	}
 }
 
-// A catalog name holding "?", "#" or "%" does not survive URL assembly: the
-// request layer unescapes the path again, so "sales?x" would read "sales". The
-// caller writes privileges to whatever comes back, so the read is refused
-// instead of answering with a different catalog.
-func TestGetCatalogRefusesANameThatChangesTheURL(t *testing.T) {
+// A securable name reaches Databricks as one escaped path segment. A name that
+// addressed another securable would read, or write, someone else's privileges.
+func TestSecurableNamesReachTheWireIntact(t *testing.T) {
 	t.Setenv("BATON_HTTP_CACHE_TTL", "0")
 
 	var requested []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requested = append(requested, r.URL.Path)
-		_ = json.NewEncoder(w).Encode(Catalog{Name: "sales", MetastoreID: "ms-1"})
+		requested = append(requested, r.Method+" "+r.RequestURI)
+		name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "full_name": name})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -139,17 +139,56 @@ func TestGetCatalogRefusesANameThatChangesTheURL(t *testing.T) {
 		t.Fatalf("NewClient: %v", err)
 	}
 
-	for _, name := range []string{"sales?x", "sales#x", "sales%x", ""} {
-		got, _, err := c.GetCatalog(context.Background(), "ws", name)
-		if err == nil {
-			t.Fatalf("GetCatalog(%q) returned catalog %+v, want an error", name, got)
-		}
-		if status.Code(err) != codes.InvalidArgument {
-			t.Fatalf("GetCatalog(%q) returned %v, want InvalidArgument", name, status.Code(err))
-		}
+	ctx := context.Background()
+	calls := map[string]func(name string) error{
+		"GET /api/2.1/unity-catalog/catalogs/": func(name string) error {
+			_, _, err := c.GetCatalog(ctx, "ws", name)
+			return err
+		},
+		"GET /api/2.1/unity-catalog/schemas/": func(name string) error {
+			_, _, err := c.GetSchema(ctx, "ws", name)
+			return err
+		},
+		"GET /api/2.1/unity-catalog/tables/": func(name string) error {
+			_, _, err := c.GetTable(ctx, "ws", name)
+			return err
+		},
+		"GET /api/2.1/unity-catalog/volumes/": func(name string) error {
+			_, _, err := c.GetVolume(ctx, "ws", name)
+			return err
+		},
+		"PATCH /api/2.1/unity-catalog/permissions/table/": func(name string) error {
+			_, _, err := c.UpdatePermissions(ctx, "ws", "table", name, []PermissionsChange{{Principal: "user@example.com", Add: []string{"SELECT"}}})
+			return err
+		},
 	}
-	if len(requested) != 0 {
-		t.Fatalf("GetCatalog sent %v, want no request at all", requested)
+
+	for endpoint, call := range calls {
+		for name, segment := range map[string]string{
+			"sales":     "sales",
+			"sales#x":   "sales%23x",
+			"sales?x":   "sales%3Fx",
+			"sales%x":   "sales%25x",
+			"sales%23x": "sales%2523x",
+		} {
+			requested = nil
+			if err := call(name); err != nil {
+				t.Fatalf("%s with %q: %v", endpoint, name, err)
+			}
+			if len(requested) == 0 || requested[0] != endpoint+segment {
+				t.Fatalf("%s with %q sent %v, want %s first", endpoint, name, requested, endpoint+segment)
+			}
+		}
+
+		for _, name := range []string{"", ".", ".."} {
+			requested = nil
+			if err := call(name); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("%s with %q returned %v, want InvalidArgument", endpoint, name, err)
+			}
+			if len(requested) != 0 {
+				t.Fatalf("%s with %q sent %v, want no request at all", endpoint, name, requested)
+			}
+		}
 	}
 }
 

@@ -149,7 +149,7 @@ func (c *Client) GetVolume(
 		return nil, nil, invalidArgument("volume full name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogVolumesEndpoint, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogVolumesEndpoint, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+fullName) {
 		return nil, nil, invalidArgument("cannot address volume %q: the name does not survive URL assembly", fullName)
 	}
@@ -183,7 +183,7 @@ func (c *Client) GetTable(
 		return nil, nil, invalidArgument("table full name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogTablesEndpoint, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogTablesEndpoint, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+fullName) {
 		return nil, nil, invalidArgument("cannot address table %q: the name does not survive URL assembly", fullName)
 	}
@@ -204,10 +204,6 @@ func (c *Client) GetTable(
 // through workspaceId, which is a deployment name. It answers what draining
 // ListCatalogs cannot: a 404 naming CATALOG_DOES_NOT_EXIST is the catalog not
 // existing, while any other refusal is this workspace not seeing it.
-// The name is checked against the assembled URL for the same reason
-// permissionsUrl checks it: a name holding "?", "#" or "%" would otherwise
-// address a different catalog, and a caller that writes to what comes back
-// would write to that one.
 func (c *Client) GetCatalog(
 	ctx context.Context,
 	workspaceId, name string,
@@ -222,7 +218,7 @@ func (c *Client) GetCatalog(
 		return nil, nil, invalidArgument("catalog name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogCatalogsEndpoint, name)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogCatalogsEndpoint, url.PathEscape(name))
 	if !addressesSecurable(u, "/"+name) {
 		return nil, nil, invalidArgument("cannot address catalog %q: the name does not survive URL assembly", name)
 	}
@@ -288,7 +284,7 @@ func (c *Client) GetSchema(
 		return nil, nil, invalidArgument("schema full name is required")
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogSchemasEndpoint, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(unityCatalogSchemasEndpoint, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+fullName) {
 		return nil, nil, invalidArgument("cannot address schema %q: the name does not survive URL assembly", fullName)
 	}
@@ -606,14 +602,14 @@ func (c *Client) updatePermissions(
 	return ratelimitData, nil
 }
 
-// A name that does not survive URL assembly addresses a different securable,
-// which on a PATCH writes someone else's permissions.
+// permissionsUrl refuses a name JoinPath would resolve away: the request, a PATCH
+// included, would go to a parent path.
 func (c *Client) permissionsUrl(endpoint, workspaceId, securableType, fullName string) (*url.URL, error) {
 	if securableType == "" || fullName == "" {
 		return nil, invalidArgument("securable type and full name are required, got %q and %q", securableType, fullName)
 	}
 
-	u := c.workspaceUrl(workspaceId).JoinPath(endpoint, securableType, fullName)
+	u := c.workspaceUrl(workspaceId).JoinPath(endpoint, securableType, url.PathEscape(fullName))
 	if !addressesSecurable(u, "/"+securableType+"/"+fullName) {
 		return nil, invalidArgument("cannot address %s %q: the name does not survive URL assembly", securableType, fullName)
 	}
@@ -621,19 +617,9 @@ func (c *Client) permissionsUrl(endpoint, workspaceId, securableType, fullName s
 	return u, nil
 }
 
-// JoinPath reads each element as pre-escaped, so a bare "%" in a name drops the
-// whole path, and the request layer's unescape round trip then turns a "?" into
-// a query string and a "#" into a fragment.
+// JoinPath reads each element as pre-escaped, so a name goes in through
+// url.PathEscape. That leaves "." and ".." alone, and JoinPath resolves both
+// away, so the assembled path is checked to still end in the name.
 func addressesSecurable(u *url.URL, suffix string) bool {
-	unescaped, err := url.PathUnescape(u.String())
-	if err != nil {
-		return false
-	}
-
-	sent, err := url.Parse(unescaped)
-	if err != nil {
-		return false
-	}
-
-	return sent.RawQuery == "" && sent.Fragment == "" && strings.HasSuffix(sent.Path, suffix)
+	return strings.HasSuffix(u.Path, suffix)
 }

@@ -12,11 +12,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// A schema read addresses one securable by its dotted full name. The same URL
-// check GetCatalog makes applies: a name holding "?", "#" or "%" would address
-// a different schema, and its owner is what decides whether the connector can
-// list every table and volume under it.
-func TestGetSchemaRefusesANameThatChangesTheURLOrAMismatchedAnswer(t *testing.T) {
+// A schema's owner decides whether the connector can list every table and volume
+// under it, so an answer about another schema is refused.
+func TestGetSchemaRefusesAMismatchedAnswer(t *testing.T) {
 	t.Setenv("BATON_HTTP_CACHE_TTL", "0")
 
 	var requested []string
@@ -32,19 +30,6 @@ func TestGetSchemaRefusesANameThatChangesTheURLOrAMismatchedAnswer(t *testing.T)
 	c, err := NewClient(context.Background(), client, "example.cloud.databricks.com", "accounts.cloud.databricks.com", "acc-1", srv.URL, &NoAuth{}, nil)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
-	}
-
-	for _, fullName := range []string{"main.sales?x", "main.sales#x", "main.sales%x", ""} {
-		got, _, err := c.GetSchema(context.Background(), "ws", fullName)
-		if err == nil {
-			t.Fatalf("GetSchema(%q) returned schema %+v, want an error", fullName, got)
-		}
-		if status.Code(err) != codes.InvalidArgument {
-			t.Fatalf("GetSchema(%q) returned %v, want InvalidArgument", fullName, status.Code(err))
-		}
-	}
-	if len(requested) != 0 {
-		t.Fatalf("GetSchema sent %v, want no request at all", requested)
 	}
 
 	// An answer about another schema does not describe the one asked for. Neither

@@ -264,17 +264,6 @@ func (c *Client) prepareRequest(
 	requestOptions []uhttp.RequestOption,
 	params ...Vars,
 ) (*http.Request, error) {
-	// TODO(marcos): Refactor URLs so that we don't have to unescape.
-	unescaped, err := url.PathUnescape(urlAddress.String())
-	if err != nil {
-		return nil, err
-	}
-
-	requestURL, err := url.Parse(unescaped)
-	if err != nil {
-		return nil, err
-	}
-
 	options := []uhttp.RequestOption{
 		uhttp.WithAcceptJSONHeader(),
 	}
@@ -286,7 +275,7 @@ func (c *Client) prepareRequest(
 	}
 	options = append(options, requestOptions...)
 
-	req, err := c.httpClient.NewRequest(ctx, method, requestURL, options...)
+	req, err := c.httpClient.NewRequest(ctx, method, urlAddress, options...)
 	if err != nil {
 		return nil, err
 	}
