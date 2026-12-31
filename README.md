@@ -5,8 +5,8 @@
 `baton-databricks` is a connector for Databricks built using the
 [Baton SDK](https://github.com/conductorone/baton-sdk). It communicates with the
 Databricks API, to sync data about Databricks identities (users, groups and
-service principals), roles, workspaces and Unity Catalog metastores, catalogs
-and schemas.
+service principals), roles, workspaces and Unity Catalog metastores, catalogs,
+schemas, tables and volumes.
 
 Check out [Baton](https://github.com/conductorone/baton) to learn more about the project in general.
 
@@ -21,8 +21,10 @@ options.
 Another requirement is to have valid credentials to run the connector with. The
 connector authenticates as an account-level service principal that works across
 the account and every workspace it has access to. It can prove it is that
-service principal in two ways: with a client secret, which is the default, or
-with workload identity federation. See [Authentication](#authentication).
+service principal in three ways: with a client secret, which is the default,
+with workload identity federation from a token file, or, for a C1-hosted
+connector, with workload identity federation through a JWT that C1 signs. See
+[Authentication](#authentication).
 
 To set this up, create a service principal and add an OAuth secret (client ID
 and secret) to it. You can do that by going to the user management tab and
@@ -173,7 +175,7 @@ list. Each entry can be a workspace name, deployment name, or numeric workspace
 ID. Excluded workspaces and their roles are skipped entirely. A metastore
 attached only to excluded workspaces is not synced, and its grants are removed
 from ConductorOne. Catalogs reachable only through excluded workspaces, and their
-schemas, are also left out.
+schemas, tables and volumes, are also left out.
 
 ## Incremental sync
 
@@ -405,7 +407,13 @@ privilege held by the built-in workspace admins group, which is read-only. The
 `owner` entitlement is read-only too: granting or revoking it fails with an
 `InvalidArgument` error. `ALL_PRIVILEGES` on a view or a metric view and `MODIFY`
 on a streaming table are reported when held and cannot be requested. `REFRESH`
-can be requested only on a materialized view or a streaming table.
+can be requested only on a materialized view or a streaming table. `INSERT`,
+`UPDATE` and `DELETE` on a table are in Beta at Databricks, and a grant fails on
+a workspace where they are not enabled.
+
+A foreign table syncs as a table. The connector does not offer `DELETE`,
+`INSERT`, `MODIFY` or `UPDATE` on it, and does not report one that a principal
+already holds.
 
 If a securable becomes unreachable, provisioning must distinguish deletion from
 a workspace binding or visibility change. Requests can fail with
